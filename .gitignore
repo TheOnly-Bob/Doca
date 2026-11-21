@@ -1,0 +1,9 @@
+﻿.venv/
+node_modules/
+.next/
+data/models/
+data/chroma_db/
+data/tessdata/
+data/docs/
+__pycache__/
+.env
