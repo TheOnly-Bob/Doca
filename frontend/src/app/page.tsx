@@ -8,12 +8,8 @@ import {
   Building,
   FileText,
   AlertTriangle,
-  Globe,
   RefreshCw,
   Cpu,
-  Layers,
-  ChevronDown,
-  ChevronUp,
   Image as ImageIcon
 } from "lucide-react";
 
@@ -44,19 +40,30 @@ interface Message {
   best_score?: number;
 }
 
+interface HealthStatus {
+  ready: boolean;
+  ollama_available: boolean;
+  ollama_model_available: boolean;
+  embedding_model_available: boolean;
+  source_pdf_count: number;
+  vector_store_documents: number;
+  issues: string[];
+}
+
 export default function DocaChatPage() {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: "welcome",
       sender: "doca",
-      text: "مرحباً بك في دوكا (Doca) — المساعد الجامعي التنظيمي للجامعات الحدودية التونسية والجزائرية (5+5).\n\nBienvenue sur Doca — Assistant réglementaire universitaire local et privé pour la 9ème rencontre 5+5 des universités frontalières (El Tarf, Algérie).\n\nPosez votre question sur les examens, le mastère, les délibérations ou la mobilité 5+5.",
+      text: "مرحباً بك في دوكا (Doca) — مساعد محلي وخاص للأنظمة الجامعية في تونس.\n\nBienvenue sur Doca — assistant local et privé pour les réglementations des universités tunisiennes.\n\nWelcome to Doca — a local, private assistant for regulations at Tunisian universities.",
       language: "fra"
     }
   ]);
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [activeSnippet, setActiveSnippet] = useState<{ doc: string; page: number } | null>(null);
-  const [offlineStatus, setOfflineStatus] = useState<{ is_offline: boolean; local_ollama_reachable: boolean } | null>(null);
+  const [healthStatus, setHealthStatus] = useState<HealthStatus | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -69,11 +76,30 @@ export default function DocaChatPage() {
   }, [messages]);
 
   useEffect(() => {
-    // Check backend health & offline isolation status on mount
-    fetch("http://127.0.0.1:8000/api/offline-status")
-      .then((res) => res.json())
-      .then((data) => setOfflineStatus(data))
-      .catch(() => setOfflineStatus(null));
+    let active = true;
+    const readHealth = async () => {
+      try {
+        const response = await fetch("http://127.0.0.1:8000/api/health");
+        if (!response.ok) throw new Error(`Backend returned HTTP ${response.status}`);
+        const data = (await response.json()) as HealthStatus;
+        if (active) {
+          setHealthStatus(data);
+          setHealthError(null);
+        }
+      } catch {
+        if (active) {
+          setHealthStatus(null);
+          setHealthError("Doca's local API is unavailable. Start it with run_all.ps1; this status retries automatically.");
+        }
+      }
+    };
+
+    void readHealth();
+    const intervalId = window.setInterval(readHealth, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
   }, []);
 
   const handleSend = async (e?: React.FormEvent) => {
@@ -106,6 +132,12 @@ export default function DocaChatPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: query, stream: true })
       });
+
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => null);
+        const detail = errorBody?.detail;
+        throw new Error(Array.isArray(detail) ? detail.join("\n") : detail || `Backend returned HTTP ${response.status}`);
+      }
 
       if (!response.body) {
         throw new Error("No response stream body available");
@@ -173,19 +205,28 @@ export default function DocaChatPage() {
                     : msg
                 )
               );
+            } else if (data.event === "error") {
+              setMessages((prev) =>
+                prev.map((msg) =>
+                    msg.id === docaMessageId
+                      ? { ...msg, text: `Local model error: ${data.error || "Unknown Ollama error"}` }
+                      : msg
+                )
+              );
             }
           } catch {
             // Non-JSON or keep-alive ping
           }
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === docaMessageId
             ? {
                 ...msg,
-                text: `Erreur de connexion au serveur local Doca: ${err.message || err}`
+                text: `Erreur de connexion au serveur local Doca: ${errorMessage}`
               }
             : msg
         )
@@ -209,11 +250,11 @@ export default function DocaChatPage() {
                 Doca <span className="font-arabic font-normal text-blue-400">(دوكا)</span>
               </h1>
               <span className="px-2 py-0.5 text-xs font-medium rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                5+5 Edition
+                Universités tunisiennes
               </span>
             </div>
             <p className="text-xs text-slate-400">
-              Assistant Réglementaire Universitaire Local • ISI Kef / Univ Jendouba ⇄ Algérie (El Tarf)
+              Assistant Réglementaire Universitaire Local • Universités tunisiennes
             </p>
           </div>
         </div>
@@ -227,10 +268,38 @@ export default function DocaChatPage() {
 
           <div className="flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 text-xs">
             <Cpu className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Qwen 2.5 7B (Ollama)</span>
+            <span>Local Ollama</span>
           </div>
         </div>
       </header>
+
+      <section
+        role="status"
+        aria-live="polite"
+        className={`border-b px-6 py-3 text-sm ${
+          healthStatus?.ready
+            ? "border-emerald-800 bg-emerald-950 text-emerald-200"
+            : "border-amber-800 bg-amber-950 text-amber-100"
+        }`}
+      >
+        <div className="mx-auto max-w-5xl">
+          <div className="flex items-center gap-2 font-semibold">
+            {healthStatus?.ready ? <ShieldCheck className="h-4 w-4" /> : <AlertTriangle className="h-4 w-4" />}
+            <span>{healthStatus?.ready ? "Local services ready" : "Local setup needs attention"}</span>
+          </div>
+          {healthError && <p className="mt-1">{healthError}</p>}
+          {healthStatus && !healthStatus.ready && (
+            <ul className="mt-1 list-disc space-y-1 pl-5">
+              {healthStatus.issues.map((issue) => <li key={issue}>{issue}</li>)}
+            </ul>
+          )}
+          {healthStatus && healthStatus.ready && (
+            <p className="mt-1">
+              {healthStatus.source_pdf_count} source PDF(s) • {healthStatus.vector_store_documents} indexed passages • local Ollama model and embeddings available
+            </p>
+          )}
+        </div>
+      </section>
 
       {/* Main Container: Chat + Source Inspector Drawer */}
       <div className="flex-1 flex overflow-hidden">
@@ -393,7 +462,7 @@ export default function DocaChatPage() {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Posez votre question (ex: ما هي تواريخ الامتحانات؟ / Modalités de mobilités 5+5...)"
+            placeholder="Posez votre question sur les réglementations universitaires (ex: ما هي تواريخ الامتحانات؟)"
             disabled={isLoading}
             className="flex-1 px-4 py-3 bg-slate-900 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm md:text-base disabled:opacity-50"
           />

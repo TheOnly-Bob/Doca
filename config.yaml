@@ -1,10 +1,13 @@
 # Doca Configuration
-# Local bilingual regulatory assistant for Algerian-Tunisian border universities (5+5)
+# Local trilingual regulatory assistant for Tunisian universities
 
 project:
   name: "Doca"
   version: "1.0.0"
-  description: "Local Bilingual Regulatory Assistant for Algerian-Tunisian Border Universities (5+5)"
+  description: "Local trilingual university regulatory assistant for Tunisia"
+
+scope:
+  country: "Tunisie"
 
 llm:
   provider: "ollama"
@@ -27,16 +30,12 @@ retrieval:
   similarity_threshold: 0.40
 
 ocr:
-  tesseract_cmd: "C:\\Users\\ayoub\\AppData\\Local\\Programs\\Tesseract-OCR\\tesseract.exe"
+  tesseract_cmd: ""
   languages: "fra+ara"
   min_page_chars: 40
 
 institutions:
-  tunisia:
+  default:
     country: "Tunisie"
-    name: "ISI Kef / Université de Jendouba"
-    contact_office: "Direction des Études / Bureau des Relations Internationales (ISI Kef)"
-  algeria:
-    country: "Algérie"
-    name: "Université Partenaire Algérienne (El Tarf / Annaba)"
-    contact_office: "مصلحة العلاقات الدولية / مصلحة الشؤون الطلابية"
+    name: "Université tunisienne"
+    contact_office: "Service des affaires étudiantes de l’établissement"

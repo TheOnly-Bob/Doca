@@ -35,7 +35,7 @@ COMBINED_HEADER_RE = re.compile(
 
 
 class ArticleChunker:
-    def __init__(self, default_institution: str = "ISI Kef / Université de Jendouba", default_country: str = "Tunisie"):
+    def __init__(self, default_institution: str = "Université tunisienne", default_country: str = "Tunisie"):
         self.default_institution = default_institution
         self.default_country = default_country
 

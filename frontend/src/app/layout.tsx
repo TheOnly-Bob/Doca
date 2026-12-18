@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Doca (دوكا) — University Regulatory Assistant (5+5)",
-  description: "Local, private, trilingual assistant for the 9th Algerian-Tunisian Border Universities Meeting",
+  title: "Doca (دوكا) — Tunisian University Assistant",
+  description: "A local, private, trilingual university-regulations assistant for Tunisian universities.",
 };
 
 export default function RootLayout({

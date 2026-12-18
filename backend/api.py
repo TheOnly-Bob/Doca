@@ -29,9 +29,10 @@ sys.path.insert(0, str(ROOT_DIR))
 os.environ["HF_HUB_OFFLINE"] = "1"
 os.environ["TRANSFORMERS_OFFLINE"] = "1"
 
-from src.store import DocaVectorStore
-from src.generator import DocaGenerator, SYSTEM_PROMPT
+from src.store import DocaVectorStore, CHROMA_DIR
+from src.generator import DocaGenerator, SYSTEM_PROMPT, load_config
 from src.offline_guard import check_offline_status
+from src.readiness import build_readiness_report, check_ollama_model
 import requests
 
 logging.basicConfig(level=logging.INFO)
@@ -51,14 +52,17 @@ async def lifespan(app: FastAPI):
     logger.info("[Doca Backend] Initializing vector store & generator...")
     start_time = time.perf_counter()
     
-    # 1. Initialize Vector Store & SentenceTransformer
-    store = DocaVectorStore()
-    
-    # 2. Initialize Generator
-    generator = DocaGenerator()
-    
-    app_state["store"] = store
-    app_state["generator"] = generator
+    try:
+        generator = DocaGenerator()
+        app_state["store"] = generator.store
+        app_state["generator"] = generator
+        app_state["embedding_error"] = None
+    except Exception as exc:
+        logger.exception("[Doca Backend] Local embedding/index initialization failed")
+        app_state["store"] = None
+        app_state["generator"] = None
+        app_state["embedding_error"] = str(exc)
+
     app_state["start_time"] = time.time()
     
     elapsed = time.perf_counter() - start_time
@@ -72,7 +76,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Doca University Regulatory API",
-    description="Local, private, trilingual assistant for the 9th 5+5 Algerian-Tunisian Border Universities Meeting",
+    description="Local, private, trilingual assistant for Tunisian university regulations",
     version="1.0.0",
     lifespan=lifespan
 )
@@ -80,7 +84,7 @@ app = FastAPI(
 # Enable CORS for Next.js frontend (default dev port 3000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -91,7 +95,6 @@ app.add_middleware(
 class QueryRequest(BaseModel):
     question: str = Field(..., description="The student's regulatory question")
     language: Optional[str] = Field(None, description="Explicit language override (ara, fra, eng)")
-    country: Optional[str] = Field(None, description="Country filter ('Tunisie' or 'Algérie')")
     stream: bool = Field(True, description="Whether to stream tokens via SSE")
 
 
@@ -116,23 +119,41 @@ class OfflineStatusResponse(BaseModel):
 # Endpoints
 @app.get("/api/health")
 def get_health():
-    """Health check endpoint showing backend status, vector store counts, and Ollama status."""
+    """Report local model and verified regulation-corpus readiness."""
     store: DocaVectorStore = app_state.get("store")
-    doc_count = store.collection.count() if store and store.collection else 0
-    ollama_ok = False
-    
-    try:
-        r = requests.get("http://127.0.0.1:11434/api/tags", timeout=1.5)
-        ollama_ok = (r.status_code == 200)
-    except Exception:
-        ollama_ok = False
-        
+    generator: DocaGenerator = app_state.get("generator")
+    config = generator.config if generator else load_config()
+    doc_dir = ROOT_DIR / "data" / "docs"
+    source_pdf_count = len(list(doc_dir.rglob("*.pdf"))) if doc_dir.exists() else 0
+    model_name = config.get("llm", {}).get("model", "qwen2.5:7b-instruct")
+    base_url = config.get("llm", {}).get("base_url", "http://127.0.0.1:11434")
+    embedding_model_name = config.get("embeddings", {}).get(
+        "model_name",
+        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    )
+    ollama_status = check_ollama_model(
+        base_url,
+        model_name
+    )
+    scoped_chunk_count = (
+        store.collection.count(where={"country": config.get("scope", {}).get("country", "Tunisie")})
+        if store and store.collection else 0
+    )
+    readiness = build_readiness_report(
+        ollama=ollama_status,
+        model_name=model_name,
+        embedding_model_name=embedding_model_name,
+        embedding_error=app_state.get("embedding_error"),
+        source_pdf_count=source_pdf_count,
+        vector_index_exists=CHROMA_DIR.exists(),
+        indexed_chunks=scoped_chunk_count,
+        docs_directory=doc_dir,
+    )
+
     return {
-        "status": "online" if ollama_ok and store else "degraded",
+        **readiness,
         "doca_version": "1.0.0",
-        "vector_store_documents": doc_count,
-        "ollama_available": ollama_ok,
-        "embedding_model": store.model_name if store else None,
+        "embedding_model": embedding_model_name,
         "similarity_threshold": store.similarity_threshold if store else 0.40,
         "uptime_seconds": round(time.time() - app_state.get("start_time", time.time()), 1)
     }
@@ -150,7 +171,7 @@ def get_offline_status():
     )
 
 
-async def sse_query_generator(question: str, country: Optional[str] = None) -> AsyncGenerator[str, None]:
+async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
     """
     Streams the query execution over Server-Sent Events (SSE):
     1. Yields 'retrieval' event with citations and similarity score.
@@ -166,7 +187,7 @@ async def sse_query_generator(question: str, country: Optional[str] = None) -> A
     
     # 1. Retrieval
     retrieval_start = time.perf_counter()
-    retrieved = store.retrieve(question, top_k=3, country=country)
+    retrieved = store.retrieve(question, top_k=3, country=generator.country)
     retrieval_time = time.perf_counter() - retrieval_start
     
     chunks = retrieved["results"]
@@ -282,14 +303,18 @@ async def query_endpoint(req: QueryRequest):
     Unified query endpoint supporting both SSE streaming (stream=True)
     and synchronous single-payload JSON response (stream=False).
     """
+    readiness = get_health()
+    if not readiness["ready"]:
+        raise HTTPException(status_code=503, detail=readiness["issues"])
+
     if req.stream:
         async def event_generator():
-            async for chunk in sse_query_generator(req.question, country=req.country):
+            async for chunk in sse_query_generator(req.question):
                 yield {"data": chunk}
         return EventSourceResponse(event_generator())
     else:
         generator: DocaGenerator = app_state["generator"]
-        res = generator.answer_question(req.question, country=req.country)
+        res = generator.answer_question(req.question)
         return res
 
 
