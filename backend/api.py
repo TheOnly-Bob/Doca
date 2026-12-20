@@ -32,7 +32,7 @@ os.environ["TRANSFORMERS_OFFLINE"] = "1"
 from src.store import DocaVectorStore, CHROMA_DIR
 from src.generator import DocaGenerator, SYSTEM_PROMPT, load_config
 from src.offline_guard import check_offline_status
-from src.readiness import build_readiness_report, check_ollama_model
+from src.readiness import build_readiness_report, check_ollama_model, count_scoped_chunks
 import requests
 
 logging.basicConfig(level=logging.INFO)
@@ -136,7 +136,7 @@ def get_health():
         model_name
     )
     scoped_chunk_count = (
-        store.collection.count(where={"country": config.get("scope", {}).get("country", "Tunisie")})
+        count_scoped_chunks(store.collection, config.get("scope", {}).get("country", "Tunisie"))
         if store and store.collection else 0
     )
     readiness = build_readiness_report(

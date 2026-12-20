@@ -22,7 +22,7 @@ import yaml
 
 from src.generator import DocaGenerator
 from src.offline_guard import check_offline_status
-from src.readiness import build_readiness_report, check_ollama_model
+from src.readiness import build_readiness_report, check_ollama_model, count_scoped_chunks
 from src.store import CHROMA_DIR
 
 
@@ -129,7 +129,7 @@ def main():
         embedding_error=None,
         source_pdf_count=len(list(doc_dir.rglob("*.pdf"))) if doc_dir.exists() else 0,
         vector_index_exists=CHROMA_DIR.exists(),
-        indexed_chunks=gen.store.collection.count(where={"country": gen.country}),
+        indexed_chunks=count_scoped_chunks(gen.store.collection, gen.country),
         docs_directory=doc_dir,
     )
 
@@ -194,7 +194,7 @@ def main():
                     st.write(f"**Local Ollama (127.0.0.1:11434):** {'🟢 Online' if stat['local_ollama_reachable'] else '🔴 Unreachable'}")
                     st.write(f"**HuggingFace Cache:** `HF_HUB_OFFLINE=1`")
                     st.write(f"**LLM Model:** `{gen.model}`")
-                    st.write(f"**Indexed Chunks:** {gen.store.collection.count(where={'country': gen.country})} fragments")
+                    st.write(f"**Indexed Chunks:** {count_scoped_chunks(gen.store.collection, gen.country)} fragments")
             else:
                 st.caption(audit_caption)
 

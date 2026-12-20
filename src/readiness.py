@@ -8,6 +8,12 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 
+def count_scoped_chunks(collection: Any, country: str) -> int:
+    """Count chunks by metadata using Chroma's filtered get API."""
+    result = collection.get(where={"country": country}, include=[])
+    return len(result["ids"])
+
+
 def check_ollama_model(base_url: str, model_name: str) -> dict[str, Any]:
     """Check that the configured Ollama model is installed on a loopback service."""
     host = urlsplit(base_url).hostname

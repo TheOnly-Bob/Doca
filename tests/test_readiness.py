@@ -4,10 +4,41 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.readiness import build_readiness_report, check_ollama_model
+from src.readiness import build_readiness_report, check_ollama_model, count_scoped_chunks
+
+
+class MockCollection:
+    def __init__(self, chunks):
+        self.chunks = chunks
+
+    def get(self, *, where, include):
+        self.where = where
+        self.include = include
+        ids = [
+            chunk_id
+            for chunk_id, metadata in self.chunks
+            if metadata.get("country") == where["country"]
+        ]
+        return {"ids": ids}
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_scoped_chunk_count_uses_filtered_get_for_nonempty_collection(self):
+        collection = MockCollection([
+            ("tn-1", {"country": "Tunisie"}),
+            ("dz-1", {"country": "Algérie"}),
+            ("tn-2", {"country": "Tunisie"}),
+        ])
+
+        self.assertEqual(count_scoped_chunks(collection, "Tunisie"), 2)
+        self.assertEqual(collection.where, {"country": "Tunisie"})
+        self.assertEqual(collection.include, [])
+
+    def test_scoped_chunk_count_returns_zero_for_empty_collection(self):
+        collection = MockCollection([])
+
+        self.assertEqual(count_scoped_chunks(collection, "Tunisie"), 0)
+
     def test_ollama_must_have_the_configured_model(self):
         response = io.BytesIO(json.dumps({"models": [{"name": "qwen2.5:3b-instruct"}]}).encode())
         with patch("src.readiness.urlopen", return_value=response):
@@ -39,6 +70,7 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(report["status"], "degraded")
         self.assertTrue(any("No source PDFs" in issue for issue in report["issues"]))
         self.assertTrue(any("python -m src.ingest" in issue for issue in report["issues"]))
+        json.dumps(report)
 
     def test_ready_requires_models_and_a_nonempty_local_corpus(self):
         report = build_readiness_report(
@@ -54,6 +86,7 @@ class ReadinessTests(unittest.TestCase):
 
         self.assertTrue(report["ready"])
         self.assertEqual(report["issues"], [])
+        json.dumps(report)
 
 
 if __name__ == "__main__":
