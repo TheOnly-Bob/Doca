@@ -5,6 +5,7 @@ from src.query_safety import (
     is_academic_year_end_source,
     is_academic_year_end_question,
     detect_language,
+    deduplicate_chunks,
     has_uncertain_ocr_for_dates,
     immediate_response,
     normalize_query,
@@ -59,27 +60,44 @@ class QuerySafetyTests(unittest.TestCase):
             "what u can help me with",
             "what can you help me with?",
             "what u can answer",
+            "what can you do",
+            "what can u do",
+            "what u can do",
+            "what can you help me with",
+            "what u can help me with",
         ):
             with self.subTest(phrase=phrase):
                 reply = immediate_response(phrase)
                 self.assertEqual(reply["intent"], "capability")
                 self.assertEqual(reply["language"], "eng")
-                self.assertIn("local index", reply["answer"])
-                self.assertIn("indexed documents", reply["answer"])
+                self.assertIn("locally indexed official documents", reply["answer"])
+                self.assertIn("limited to what those documents say", reply["answer"])
                 self.assertIn("exam schedules", reply["answer"])
 
         french = immediate_response("En quoi peux-tu m'aider ?")
         self.assertEqual(french["language"], "fra")
-        self.assertIn("documents officiels pertinents", french["answer"])
+        self.assertIn("documents officiels indexés localement", french["answer"])
         french_answer = immediate_response("Que pouvez-vous répondre ?")
         self.assertEqual(french_answer["intent"], "capability")
         self.assertEqual(french_answer["language"], "fra")
-        self.assertIn("documents officiels pertinents", french_answer["answer"])
+        self.assertIn("documents officiels indexés localement", french_answer["answer"])
+        self.assertEqual(immediate_response("Que peux-tu faire ?")["intent"], "capability")
+        self.assertEqual(immediate_response("Qu’est-ce que tu peux faire ?")["intent"], "capability")
         arabic = immediate_response("كيف يمكن أن تساعدني؟")
         self.assertEqual(arabic["language"], "ara")
-        self.assertIn("المستندات المفهرسة", arabic["answer"])
+        self.assertIn("الوثائق الرسمية المفهرسة", arabic["answer"])
         self.assertIsNone(immediate_response("Can you tell me the exam date?"))
         self.assertIsNone(immediate_response("What can you help me with about exam dates?"))
+        self.assertIsNone(immediate_response("What are the registration rules?"))
+        self.assertIsNone(immediate_response("Can you tell me what regulations govern exams?"))
+
+    def test_broad_regulations_prompt_for_topic_and_university(self):
+        reply = immediate_response("what are the regulations?")
+
+        self.assertEqual(reply["intent"], "clarification")
+        self.assertIn("Which topic", reply["answer"])
+        self.assertIn("which university", reply["answer"])
+        self.assertIn("indexed locally", reply["answer"])
 
     def test_relevance_gate_rejects_unrelated_passages(self):
         unrelated = [
@@ -108,6 +126,7 @@ class QuerySafetyTests(unittest.TestCase):
             "what are les avis aux étudiants",
             "what are les avis aux etudiants",
             "what are les avis aux etudinats",
+            "qui sont les avis aux étudiants",
         ):
             with self.subTest(phrase=phrase):
                 self.assertEqual(
@@ -123,6 +142,55 @@ class QuerySafetyTests(unittest.TestCase):
                     ),
                     [notice_for_students, announcement_for_students, student_note],
                 )
+        title_only_notice = {
+            "text": "Veuillez activer votre compte extranet.",
+            "article_id": "Avis aux étudiants - Activation du compte extranet",
+            "document_name": "{069B-example}.pdf",
+        }
+        unrelated_notice = {
+            "text": "Avis relatif aux marchés publics.",
+            "article_id": "Avis de marchés publics",
+        }
+        self.assertEqual(
+            select_relevant_chunks("qui sont les avis aux étudiants", [title_only_notice, unrelated_notice]),
+            [title_only_notice],
+        )
+
+    def test_registration_rules_query_matches_only_registration_evidence(self):
+        registration_source = {
+            "text": "Registration requirements must be completed through the student portal.",
+        }
+        unrelated_exam_source = {"text": "Examinations are scheduled at the end of semester."}
+        french_registration_source = {
+            "text": "Les conditions d'inscription doivent être respectées par l'étudiant.",
+        }
+        self.assertEqual(
+            select_relevant_chunks(
+                "what are the registration rules",
+                [registration_source, unrelated_exam_source],
+            ),
+            [registration_source],
+        )
+        self.assertEqual(
+            select_relevant_chunks(
+                "quelles sont les règles d'inscription",
+                [french_registration_source, unrelated_exam_source],
+            ),
+            [french_registration_source],
+        )
+        self.assertEqual(
+            select_relevant_chunks(
+                "registration rules",
+                [registration_source, unrelated_exam_source],
+            ),
+            [registration_source],
+        )
+
+    def test_duplicate_chunks_deduplicate_by_document_page_article_only(self):
+        first = {"document_name": "calendar.pdf", "page_number": 1, "article_id": "Calendar"}
+        duplicate = {"document_name": "CALENDAR.pdf", "page_number": 1, "article_id": "calendar"}
+        other_page = {"document_name": "calendar.pdf", "page_number": 2, "article_id": "Calendar"}
+        self.assertEqual(deduplicate_chunks([first, duplicate, other_page]), [first, other_page])
 
     def test_institution_structure_question_clarifies_indexed_scope(self):
         for phrase in (

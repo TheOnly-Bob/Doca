@@ -127,6 +127,74 @@ class ApiStreamTests(unittest.TestCase):
         self.assertTrue(events[2]["conversation"])
         self.assertNotIn("total_time_s", events[2])
 
+    def test_exact_french_student_notices_query_cites_only_matching_title(self):
+        matching = {
+            "text": "Veuillez activer votre compte extranet.",
+            "document_name": "{069B-example}.pdf",
+            "page_number": 2,
+            "article_id": "Avis aux étudiants - Activation du compte extranet",
+            "institution": "Université tunisienne",
+            "country": "Tunisie",
+            "ocr": False,
+            "ocr_confidence": None,
+        }
+        unrelated_notice = {
+            **matching,
+            "page_number": 3,
+            "article_id": "Avis relatif aux marchés publics",
+            "text": "Appel d'offres et marchés publics.",
+        }
+
+        class Store:
+            def retrieve(self, *args, **kwargs):
+                return {
+                    "results": [matching, dict(matching), unrelated_notice],
+                    "max_similarity": 0.8,
+                    "is_answerable": True,
+                }
+
+        class Generator:
+            country = "Tunisie"
+            base_url = "http://127.0.0.1:11434"
+            model = "qwen2.5:7b-instruct"
+            temperature = 0.0
+
+            @staticmethod
+            def _detect_query_language(question):
+                return "fra"
+
+            @staticmethod
+            def _format_context_and_citations(chunks, lang):
+                citations = [
+                    {"document_name": chunk["document_name"], "page_number": chunk["page_number"]}
+                    for chunk in chunks
+                ]
+                return "grounded context", citations, []
+
+        class OllamaResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_lines(self):
+                return [b'{"done": true}']
+
+        self.api.app_state = {"store": Store(), "generator": Generator()}
+        self.api.requests.post = lambda *args, **kwargs: OllamaResponse()
+
+        async def collect():
+            return [json.loads(item) async for item in self.api.sse_query_generator("qui sont les avis aux étudiants")]
+
+        events = asyncio.run(collect())
+        self.assertEqual(len(events[0]["citations"]), 1)
+        self.assertEqual(events[0]["citations"][0]["document_name"], "{069B-example}.pdf")
+        self.assertEqual(events[0]["citations"][0]["page_number"], 2)
+
     def test_weak_retrieval_refuses_without_citations_or_model_call(self):
         class Store:
             def retrieve(self, *args, **kwargs):
@@ -215,10 +283,12 @@ class ApiStreamTests(unittest.TestCase):
             "ocr": True,
             "ocr_confidence": 77,
         }
+        duplicate_chunk = dict(chunk)
+        other_page_chunk = {**chunk, "page_number": 2}
 
         class Store:
             def retrieve(self, *args, **kwargs):
-                return {"results": [chunk], "max_similarity": 0.8, "is_answerable": True}
+                return {"results": [chunk, duplicate_chunk, other_page_chunk], "max_similarity": 0.8, "is_answerable": True}
 
         class Generator:
             country = "Tunisie"
@@ -229,17 +299,21 @@ class ApiStreamTests(unittest.TestCase):
 
             @staticmethod
             def _format_context_and_citations(chunks, lang):
-                return "", [{
-                    "citation_index": 1,
-                    "document_name": "cal.pdf",
-                    "page_number": 1,
-                    "article_id": "Calendar",
-                    "institution": "Université tunisienne",
-                    "country": "Tunisie",
-                    "ocr": True,
-                    "ocr_confidence": 77,
-                    "ocr_warning": "OCR text, verify in the original",
-                }], ["Source [cal.pdf, P.1]: OCR text, verify in the original"]
+                citations = [
+                    {
+                        "citation_index": index,
+                        "document_name": item["document_name"],
+                        "page_number": item["page_number"],
+                        "article_id": item["article_id"],
+                        "institution": item["institution"],
+                        "country": item["country"],
+                        "ocr": item["ocr"],
+                        "ocr_confidence": item["ocr_confidence"],
+                        "ocr_warning": "OCR text, verify in the original",
+                    }
+                    for index, item in enumerate(chunks, 1)
+                ]
+                return "", citations, []
 
         self.api.app_state = {"store": Store(), "generator": Generator()}
         self.api.requests.post = lambda *args, **kwargs: self.fail("Uncertain OCR must not call Ollama")
@@ -249,8 +323,9 @@ class ApiStreamTests(unittest.TestCase):
 
         events = asyncio.run(collect())
         self.assertEqual(events[0]["source_status"], "uncertain_ocr")
-        self.assertEqual(events[0]["citations"][0]["document_name"], "cal.pdf")
+        self.assertEqual(events[0]["citations"][0]["document_name"], "calendar.pdf")
         self.assertEqual(events[0]["citations"][0]["page_number"], 1)
+        self.assertEqual([citation["page_number"] for citation in events[0]["citations"]], [1, 2])
         self.assertTrue(any("No exact dates are confirmed" in warning for warning in events[0]["warnings"]))
         self.assertTrue(events[-1]["refused"])
         self.assertTrue(events[-1]["uncertain"])

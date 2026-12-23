@@ -36,6 +36,7 @@ from src.readiness import build_readiness_report, check_ollama_model, count_scop
 from src.query_safety import (
     has_uncertain_ocr_for_dates,
     immediate_response,
+    deduplicate_chunks,
     ocr_uncertainty_warning,
     ocr_uncertainty_response,
     ollama_error_payload,
@@ -209,10 +210,10 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
         return
     retrieval_time = time.perf_counter() - retrieval_start
 
-    chunks = select_date_scope_chunks(
+    chunks = deduplicate_chunks(select_date_scope_chunks(
         question,
         select_relevant_chunks(question, retrieved["results"]),
-    )
+    ))
     best_score = retrieved.get("max_similarity", 0.0)
     threshold_met = retrieved.get("is_answerable", False) and bool(chunks)
 

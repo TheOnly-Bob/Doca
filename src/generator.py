@@ -18,6 +18,7 @@ import yaml
 from src.store import DocaVectorStore
 from src.offline_guard import assert_offline_runtime
 from src.query_safety import (
+    deduplicate_chunks,
     has_uncertain_ocr_for_dates,
     ocr_uncertainty_warning,
     refusal_response,
@@ -116,6 +117,7 @@ class DocaGenerator:
             question,
             select_relevant_chunks(question, retrieval_res["results"]),
         )
+        top_chunks = deduplicate_chunks(top_chunks)
 
         # 2. Refusal / Abstention Routing
         if not is_answerable or not top_chunks:

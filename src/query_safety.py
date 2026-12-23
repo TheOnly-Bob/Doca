@@ -31,7 +31,8 @@ _SYNONYMS = (
     {"holiday", "holidays", "vacation", "vacations", "vacance", "vacances", "conge", "conges", "عطلة", "عطل", "عيد", "أعياد"},
     {"date", "dates", "calendar", "calendrier", "schedule", "وقت", "تاريخ", "تواريخ", "روزنامة"},
     {"student", "students", "etudiant", "etudiants", "étudiant", "étudiants", "etudinats", "طالب", "طلبة", "طلاب"},
-    {"registration", "enrolment", "enrollment", "inscription", "inscriptions", "تسجيل"},
+    {"registration", "registrations", "enrolment", "enrollment", "inscription", "inscriptions", "inscrire", "تسجيل"},
+    {"rule", "rules", "requirement", "requirements", "condition", "conditions", "règle", "règles", "exigence", "exigences", "شرط", "شروط"},
     {"admission", "admissions", "candidature", "candidatures", "قبول", "ترشح"},
     {"master", "masters", "mastère", "mastere", "ماجستير", "ماستر"},
     {"fee", "fees", "tuition", "frais", "معاليم", "رسوم"},
@@ -49,7 +50,6 @@ _YEAR_END_ACTIONS = {
 }
 _YEAR_TERMS = {"year", "academic", "university", "school", "annee", "universitaire", "scolaire", "سنة", "السنة", "جامعية", "الجامعية"}
 _REGULATION_TERMS = {"regulation", "regulations", "reglement", "reglements", "reglementation", "reglementations", "rule", "rules", "règlement", "réglementation"}
-_UNIVERSITY_TERMS = {"university", "universities", "universitaire", "universitaires", "universite", "universites", "tunisian", "tunisiennes", "tunisienne", "تونسية", "التونسية"}
 _SPECIFIC_TOPIC_TERMS = _STUDENT_TERMS | _NOTICE_TERMS | {
     "exam", "exams", "examen", "examens", "examination", "registration",
     "inscription", "inscriptions", "admission", "admissions", "fees", "frais",
@@ -119,9 +119,30 @@ def needs_regulation_scope_clarification(question: str) -> bool:
     terms = set(normalize_query(question).split())
     asks_what = bool(terms.intersection({"what", "which", "quelles", "quels", "que", "qui"}))
     asks_about_regulations = bool(terms.intersection(_REGULATION_TERMS))
-    asks_about_universities = bool(terms.intersection(_UNIVERSITY_TERMS))
     has_specific_topic = bool(terms.intersection(_SPECIFIC_TOPIC_TERMS))
-    return asks_what and asks_about_regulations and asks_about_universities and not has_specific_topic
+    return asks_what and asks_about_regulations and not has_specific_topic
+
+
+def deduplicate_chunks(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the first retrieved chunk per document/page/article identity."""
+    unique = []
+    seen = set()
+    for chunk in chunks:
+        document = str(chunk.get("document_name", "")).strip()
+        page = chunk.get("page_number")
+        if not document or page is None:
+            unique.append(chunk)
+            continue
+        identity = (
+            document.casefold(),
+            page,
+            str(chunk.get("article_id", "")).casefold(),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique.append(chunk)
+    return unique
 
 
 def is_academic_year_end_source(text: str) -> bool:
@@ -228,6 +249,7 @@ def capability_response(question: str) -> dict[str, str] | None:
         return None
     normalized = re.sub(r"\bu\b", "you", normalized)
     normalized = re.sub(r"\bwihth\b", "with", normalized)
+    normalized = re.sub(r"\bwhat you can do\b", "what can you do", normalized)
 
     english_patterns = (
         r"\bwhat (?:can|could) you help me(?: with)?\b",
@@ -236,6 +258,7 @@ def capability_response(question: str) -> dict[str, str] | None:
         r"\bwhat (?:can|could) you help with\b",
         r"\bwhat (?:can|could) you answer(?: me)?\b",
         r"\bwhat you can answer\b",
+        r"\bwhat (?:can|could) you do\b",
     )
     french_patterns = (
         r"\ben quoi peux tu m aider\b",
@@ -245,6 +268,9 @@ def capability_response(question: str) -> dict[str, str] | None:
         r"\ben quoi pouvez vous m aider\b",
         r"\bque pouvez vous repondre\b",
         r"\ba quoi pouvez vous repondre\b",
+        r"\bque peux tu faire\b",
+        r"\bque pouvez vous faire\b",
+        r"\bqu est ce que tu peux faire\b",
     )
     arabic_phrases = (
         "كيف يمكن ان تساعدني",
@@ -263,18 +289,18 @@ def capability_response(question: str) -> dict[str, str] | None:
 
     answer = {
         "eng": (
-            "When the local index contains relevant official documents, I can help with Tunisian university "
-            "calendars and exam schedules, student notices, registration rules, and regulations. "
-            "Coverage is limited to those indexed documents; tell me the university and topic."
+            "I can search locally indexed official documents for Tunisian university calendars and exam schedules, "
+            "student notices, registration rules, and regulations. Those are examples of topics, not a guarantee "
+            "that a source is available; my answers are limited to what those documents say. Tell me the university and topic so I can check."
         ),
         "fra": (
-            "Lorsque l’index local contient des documents officiels pertinents, je peux aider sur les calendriers "
-            "universitaires et d’examens, les avis aux étudiants, les inscriptions et les règlements. "
-            "La couverture se limite à ces documents ; précisez l’université et le sujet."
+            "Je peux rechercher dans les documents officiels indexés localement des calendriers universitaires et d’examens, "
+            "des avis aux étudiants, des règles d’inscription et des règlements. Ce sont des exemples de sujets, pas la garantie "
+            "qu’une source soit disponible ; mes réponses se limitent à leur contenu. Précisez l’université et le sujet pour que je vérifie."
         ),
         "ara": (
-            "عندما يتوفر في الفهرس المحلي مستند رسمي ذو صلة، يمكنني المساعدة بشأن الروزنامات الجامعية "
-            "والامتحانات وإعلانات الطلبة والتسجيل والأنظمة. تقتصر التغطية على المستندات المفهرسة؛ حدّد الجامعة والموضوع."
+            "يمكنني البحث في الوثائق الرسمية المفهرسة محلياً عن الروزنامات الجامعية ومواعيد الامتحانات وإعلانات الطلبة "
+            "وقواعد التسجيل والأنظمة. هذه أمثلة وليست ضماناً بتوفر مصدر؛ إجاباتي تقتصر على محتوى تلك الوثائق. حدّد الجامعة والموضوع لأتحقق."
         ),
     }[language]
     return {"intent": "capability", "language": language, "answer": answer}
@@ -420,7 +446,11 @@ def select_relevant_chunks(question: str, chunks: list[dict[str, Any]]) -> list[
             )
             if not structure_subject_terms.issubset(source_terms):
                 continue
-        chunk_terms = _expand_terms(_query_terms(chunk.get("text", "")))
+        searchable_source = " ".join(
+            str(chunk.get(field, ""))
+            for field in ("article_id", "document_name", "text")
+        )
+        chunk_terms = _expand_terms(_query_terms(searchable_source))
         if student_notice_query:
             if not (
                 chunk_terms.intersection(_STUDENT_TERMS)
