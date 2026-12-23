@@ -36,6 +36,7 @@ from src.readiness import build_readiness_report, check_ollama_model, count_scop
 from src.query_safety import (
     has_uncertain_ocr_for_dates,
     immediate_response,
+    ocr_uncertainty_warning,
     ocr_uncertainty_response,
     ollama_error_payload,
     refusal_response,
@@ -221,6 +222,7 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
             "language": lang,
             "best_score": round(best_score, 4),
             "threshold_met": False,
+            "source_status": "no_relevant_source",
             "citations": [],
             "warnings": [],
             "retrieval_time_s": round(retrieval_time, 4)
@@ -235,14 +237,17 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
         return
 
     if has_uncertain_ocr_for_dates(question, chunks):
+        _, citations, _ = generator._format_context_and_citations(chunks, lang)
+        warnings = [ocr_uncertainty_warning(question)]
         yield json.dumps({
             "event": "meta",
             "language": lang,
             "best_score": round(best_score, 4),
-            "threshold_met": False,
-            "citations": [],
-            "warnings": [],
-            "retrieval_time_s": round(retrieval_time, 4)
+            "threshold_met": True,
+            "source_status": "uncertain_ocr",
+            "citations": citations,
+            "warnings": warnings,
+            "retrieval_time_s": round(retrieval_time, 4),
         })
         yield json.dumps({"event": "token", "token": ocr_uncertainty_response(question)})
         yield json.dumps({
@@ -376,7 +381,6 @@ async def query_endpoint(req: QueryRequest):
     if direct_response:
         if req.stream:
             async def event_generator():
-                start = time.perf_counter()
                 yield {"data": json.dumps({
                     "event": "meta",
                     "language": direct_response["language"],
@@ -395,7 +399,6 @@ async def query_endpoint(req: QueryRequest):
                     "refused": direct_response["intent"] == "clarification",
                     "conversation": direct_response["intent"] != "clarification",
                     "office": None,
-                    "total_time_s": round(time.perf_counter() - start, 3),
                 })}
             return EventSourceResponse(event_generator())
         return {

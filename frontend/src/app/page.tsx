@@ -32,6 +32,7 @@ interface Message {
   language?: "ara" | "fra" | "eng";
   citations?: Citation[];
   warnings?: string[];
+  conversation?: boolean;
   refused?: boolean;
   office?: string;
   ttft_s?: number;
@@ -198,6 +199,7 @@ export default function DocaChatPage() {
                     ? {
                         ...msg,
                         refused: data.refused,
+                        conversation: data.conversation,
                         office: data.office,
                         total_time_s: data.total_time_s,
                         tokens_per_sec: data.tokens_per_sec
@@ -360,7 +362,7 @@ export default function DocaChatPage() {
                             Réponse Réglementaire Doca
                           </span>
                         </div>
-                        {msg.total_time_s && (
+                        {!msg.conversation && msg.total_time_s !== undefined && msg.total_time_s > 0 && (
                           <div className="flex items-center space-x-2 text-[11px] text-slate-400 font-mono">
                             {msg.ttft_s && <span>TTFT: {msg.ttft_s}s</span>}
                             <span>• {msg.total_time_s}s</span>
@@ -381,6 +383,26 @@ export default function DocaChatPage() {
                         </div>
                       ) : null)}
                     </div>
+
+                    {msg.warnings && msg.warnings.length > 0 && (
+                      <div className="mt-4 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3 text-xs text-amber-200">
+                        <div className="mb-1 flex items-center gap-2 font-semibold">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+                          <span>
+                            {msg.language === "ara"
+                              ? "تنبيه للتحقق من المصدر"
+                              : msg.language === "eng"
+                                ? "Source verification warning"
+                                : "Avertissement : vérifier la source"}
+                          </span>
+                        </div>
+                        <ul className="list-disc space-y-1 pl-6">
+                          {msg.warnings.map((warning, index) => (
+                            <li key={index}>{warning}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
 
                     {/* Administrative Referral Warning Banner (if refused) */}
                     {msg.refused && msg.office && (

@@ -5,7 +5,10 @@ import unicodedata
 from typing import Any
 
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+|[\u0600-\u06ff]+", re.IGNORECASE)
+_TOKEN_RE = re.compile(
+    r"[a-z0-9]+|[\u0621-\u063a\u0641-\u064a\u066e-\u06d3\u06fa-\u06fc]+",
+    re.IGNORECASE,
+)
 _STOPWORDS = {
     "eng": {
         "a", "an", "and", "are", "can", "could", "do", "does", "for", "how",
@@ -27,14 +30,23 @@ _SYNONYMS = (
     {"exam", "exams", "examen", "examens", "examination", "examinations", "اختبار", "امتحان", "امتحانات"},
     {"holiday", "holidays", "vacation", "vacations", "vacance", "vacances", "conge", "conges", "عطلة", "عطل", "عيد", "أعياد"},
     {"date", "dates", "calendar", "calendrier", "schedule", "وقت", "تاريخ", "تواريخ", "روزنامة"},
-    {"student", "students", "etudiant", "etudiants", "étudiant", "étudiants", "طالب", "طلبة", "طلاب"},
+    {"student", "students", "etudiant", "etudiants", "étudiant", "étudiants", "etudinats", "طالب", "طلبة", "طلاب"},
     {"registration", "enrolment", "enrollment", "inscription", "inscriptions", "تسجيل"},
     {"admission", "admissions", "candidature", "candidatures", "قبول", "ترشح"},
     {"master", "masters", "mastère", "mastere", "ماجستير", "ماستر"},
     {"fee", "fees", "tuition", "frais", "معاليم", "رسوم"},
-    {"notice", "notices", "avis", "annonce", "annonces", "بلاغ", "إعلان"},
+    {"notice", "notices", "avis", "annonce", "annonces", "note", "notes", "communique", "communiques", "بلاغ", "إعلان"},
 )
 _HOLIDAY_TERMS = {"holiday", "holidays", "vacation", "vacations", "vacance", "vacances", "conge", "conges", "عطلة", "عطل"}
+_STUDENT_TERMS = {"student", "students", "etudiant", "etudiants", "etudinats", "طالب", "طلبة", "طلاب"}
+_NOTICE_TERMS = {"notice", "notices", "avis", "annonce", "annonces", "note", "notes", "communique", "communiques", "بلاغ", "إعلان"}
+_YEAR_END_ACTIONS = {
+    "end", "ends", "ending", "finish", "finishes", "finished", "complete",
+    "completes", "completed", "conclude", "concludes", "concluded",
+    "fin", "termine", "terminer", "terminee", "acheve", "achever",
+    "نهاية", "تنتهي", "ينتهي",
+}
+_YEAR_TERMS = {"year", "academic", "university", "school", "annee", "universitaire", "scolaire", "سنة", "السنة", "جامعية", "الجامعية"}
 _DATE_TERMS = {
     "when", "date", "dates", "calendar", "calendrier", "schedule", "quand", "date", "dates",
     "متى", "تاريخ", "تواريخ", "روزنامة", "exam", "exams", "examen", "examens", "امتحان", "امتحانات",
@@ -60,6 +72,35 @@ def normalize_query(text: str) -> str:
     normalized = unicodedata.normalize("NFKD", text.casefold())
     normalized = "".join(char for char in normalized if not unicodedata.combining(char))
     return " ".join(_TOKEN_RE.findall(normalized))
+
+
+def is_academic_year_end_question(question: str) -> bool:
+    """Recognize requests for the end of the academic year, not exam dates."""
+    terms = set(normalize_query(question).split())
+    return bool(terms.intersection(_YEAR_END_ACTIONS) and terms.intersection(_YEAR_TERMS))
+
+
+def is_academic_year_end_source(text: str) -> bool:
+    """Require a source to explicitly connect a year with its end or completion."""
+    normalized = normalize_query(text)
+    patterns = (
+        r"\bend of (?:the )?(?:(?:academic|university|school) )?year\b",
+        r"\b(?:(?:academic|university|school) )?year (?:ends|ending|finishes|is over|concludes|is completed)\b",
+        r"\bfin de (?:l annee )?(?:universitaire|scolaire|annee)\b",
+        r"\bfin de l annee\b",
+        r"\bannee (?:universitaire|scolaire) (?:se )?(?:termine|terminee|acheve|achevee)\b",
+        r"\b(?:نهاية السنة الجامعية|السنة الجامعية تنتهي|تنتهي السنة الجامعية)\b",
+    )
+    return any(re.search(pattern, normalized) for pattern in patterns)
+
+
+def ocr_uncertainty_warning(question: str) -> str:
+    language = detect_language(question)
+    return {
+        "eng": "Relevant source found, but its scanned text has low or unreliable OCR. No exact dates are confirmed; open the cited page and verify the original document.",
+        "fra": "Une source pertinente a été trouvée, mais son texte numérisé présente une OCR peu fiable. Aucune date précise n’est confirmée ; ouvrez la page citée et vérifiez le document original.",
+        "ara": "عُثر على مصدر ذي صلة، لكن النص الممسوح ضوئياً غير موثوق. لم يتم تأكيد أي تواريخ؛ افتح الصفحة المستشهد بها وتحقق من الوثيقة الأصلية.",
+    }[language]
 
 
 def detect_language(text: str) -> str:
@@ -136,6 +177,61 @@ def fast_response(question: str) -> dict[str, str] | None:
     return None
 
 
+def capability_response(question: str) -> dict[str, str] | None:
+    """Answer narrowly phrased general capability questions without retrieval."""
+    normalized = normalize_query(question)
+    if not normalized:
+        return None
+    normalized = re.sub(r"\bu\b", "you", normalized)
+    normalized = re.sub(r"\bwihth\b", "with", normalized)
+
+    english_patterns = (
+        r"\bwhat (?:can|could) you help me(?: with)?\b",
+        r"\bwhat you can help me(?: with)?\b",
+        r"\bwith what you can help me\b",
+        r"\bwhat (?:can|could) you help with\b",
+    )
+    french_patterns = (
+        r"\ben quoi peux tu m aider\b",
+        r"\btu peux m aider pour quoi\b",
+        r"\bque peux tu faire\b",
+        r"\bcomment peux tu m aider\b",
+        r"\ben quoi pouvez vous m aider\b",
+    )
+    arabic_phrases = (
+        "كيف يمكن ان تساعدني",
+        "بماذا يمكنك مساعدتي",
+        "ما الذي يمكنك مساعدتي فيه",
+    )
+    language: str | None = None
+    if any(re.fullmatch(pattern, normalized) for pattern in english_patterns):
+        language = "eng"
+    elif any(re.fullmatch(pattern, normalized) for pattern in french_patterns):
+        language = "fra"
+    elif normalized in arabic_phrases:
+        language = "ara"
+    if language is None:
+        return None
+
+    answer = {
+        "eng": (
+            "I can help look up official Tunisian university calendars and exam schedules, "
+            "student notices, registration rules, and regulations—but only in documents indexed locally. "
+            "Tell me the university and academic year for a specific question."
+        ),
+        "fra": (
+            "Je peux rechercher les calendriers universitaires et d’examens, les avis aux étudiants, "
+            "les règles d’inscription et les règlements, uniquement dans les documents indexés localement. "
+            "Précisez l’université et l’année universitaire pour une question précise."
+        ),
+        "ara": (
+            "يمكنني البحث في الروزنامات الجامعية ومواعيد الامتحانات وإعلانات الطلبة وقواعد التسجيل "
+            "والأنظمة، لكن ضمن الوثائق المفهرسة محلياً فقط. حدّد الجامعة والسنة الجامعية لسؤال محدد."
+        ),
+    }[language]
+    return {"intent": "capability", "language": language, "answer": answer}
+
+
 def needs_scope_clarification(question: str) -> bool:
     """Ask for missing holiday context rather than guessing which calendar applies."""
     terms = set(normalize_query(question).split())
@@ -143,8 +239,11 @@ def needs_scope_clarification(question: str) -> bool:
 
 
 def immediate_response(question: str) -> dict[str, str] | None:
-    """Return a no-model response for conversation or underspecified holiday requests."""
+    """Return a no-model response for conversation or underspecified requests."""
     response = fast_response(question)
+    if response:
+        return response
+    response = capability_response(question)
     if response:
         return response
     if needs_scope_clarification(question):
@@ -160,6 +259,21 @@ def immediate_response(question: str) -> dict[str, str] | None:
 
 def refusal_response(question: str) -> str:
     language = detect_language(question)
+    if is_academic_year_end_question(question):
+        return {
+            "eng": (
+                "I couldn't find a local official source that states when the academic year ends. "
+                "Please specify the university and academic year; exam dates alone don't establish the year-end date."
+            ),
+            "fra": (
+                "Je n’ai pas trouvé de source officielle locale indiquant la fin de l’année universitaire. "
+                "Précisez l’université et l’année universitaire ; les dates d’examens ne suffisent pas à établir cette date."
+            ),
+            "ara": (
+                "لم أجد في الوثائق المحلية الرسمية مصدراً يحدد نهاية السنة الجامعية. "
+                "يرجى تحديد الجامعة والسنة الجامعية؛ فتاريخ الامتحانات وحده لا يحدد نهاية السنة."
+            ),
+        }[language]
     return {
         "eng": "I couldn't find a sufficiently relevant official source in the documents available locally. Please provide the university or consult its administration.",
         "fra": "Je n’ai pas trouvé de source officielle suffisamment pertinente dans les documents disponibles localement. Précisez l’université ou vérifiez auprès de son administration.",
@@ -179,10 +293,12 @@ def ocr_uncertainty_response(question: str) -> str:
 def _query_terms(text: str) -> set[str]:
     language = detect_language(text)
     stopwords = set().union(*_STOPWORDS.values())
-    terms = {
-        token for token in normalize_query(text).split()
-        if len(token) > 2 and token not in stopwords and not token.isdigit()
-    }
+    terms = set()
+    for token in normalize_query(text).split():
+        if len(token) <= 2 or token in stopwords or token.isdigit():
+            continue
+        token = {"etudinats": "etudiant", "etudinat": "etudiant"}.get(token, token)
+        terms.add(token)
     if language == "fra":
         terms = {term[:-1] if term.endswith("s") and len(term) > 4 else term for term in terms}
     return terms
@@ -199,13 +315,32 @@ def _expand_terms(terms: set[str]) -> set[str]:
 
 def select_relevant_chunks(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep only retrieved passages sharing a meaningful query concept."""
+    if is_academic_year_end_question(question):
+        return [
+            chunk for chunk in chunks
+            if is_academic_year_end_source(chunk.get("text", ""))
+        ]
+
     query_terms = _expand_terms(_query_terms(question))
     if not query_terms:
         return []
-    return [
-        chunk for chunk in chunks
-        if query_terms.intersection(_expand_terms(_query_terms(chunk.get("text", ""))))
-    ]
+    student_notice_query = (
+        bool(query_terms.intersection(_STUDENT_TERMS))
+        and bool(query_terms.intersection(_NOTICE_TERMS))
+    )
+    relevant = []
+    for chunk in chunks:
+        chunk_terms = _expand_terms(_query_terms(chunk.get("text", "")))
+        if student_notice_query:
+            if not (
+                chunk_terms.intersection(_STUDENT_TERMS)
+                and chunk_terms.intersection(_NOTICE_TERMS)
+            ):
+                continue
+        elif not query_terms.intersection(chunk_terms):
+            continue
+        relevant.append(chunk)
+    return relevant
 
 
 def select_date_scope_chunks(question: str, chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -234,7 +369,10 @@ def select_date_scope_chunks(question: str, chunks: list[dict[str, Any]]) -> lis
 
 
 def is_date_question(question: str) -> bool:
-    return bool(set(normalize_query(question).split()).intersection(_DATE_TERMS))
+    return (
+        is_academic_year_end_question(question)
+        or bool(set(normalize_query(question).split()).intersection(_DATE_TERMS))
+    )
 
 
 def has_uncertain_ocr_for_dates(question: str, chunks: list[dict[str, Any]]) -> bool:
@@ -244,6 +382,8 @@ def has_uncertain_ocr_for_dates(question: str, chunks: list[dict[str, Any]]) -> 
     for chunk in chunks:
         if not chunk.get("ocr"):
             continue
+        if chunk.get("ocr_warning"):
+            return True
         confidence = chunk.get("ocr_confidence")
         try:
             confidence_value = float(confidence) if confidence is not None else None

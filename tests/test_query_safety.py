@@ -2,10 +2,13 @@ import unittest
 
 from src.query_safety import (
     fast_response,
+    is_academic_year_end_source,
+    is_academic_year_end_question,
     has_uncertain_ocr_for_dates,
     immediate_response,
     normalize_query,
     ocr_uncertainty_response,
+    ocr_uncertainty_warning,
     ollama_error_payload,
     refusal_response,
     select_relevant_chunks,
@@ -49,6 +52,28 @@ class QuerySafetyTests(unittest.TestCase):
         self.assertEqual(reply["intent"], "clarification")
         self.assertIn("Which holiday and academic year", reply["answer"])
 
+    def test_capability_questions_are_answered_narrowly_and_locally(self):
+        for phrase in (
+            "wihth what u can help me",
+            "what u can help me with",
+            "what can you help me with?",
+        ):
+            with self.subTest(phrase=phrase):
+                reply = immediate_response(phrase)
+                self.assertEqual(reply["intent"], "capability")
+                self.assertEqual(reply["language"], "eng")
+                self.assertIn("indexed locally", reply["answer"])
+                self.assertIn("exam schedules", reply["answer"])
+
+        french = immediate_response("En quoi peux-tu m'aider ?")
+        self.assertEqual(french["language"], "fra")
+        self.assertIn("documents indexés localement", french["answer"])
+        arabic = immediate_response("كيف يمكن أن تساعدني؟")
+        self.assertEqual(arabic["language"], "ara")
+        self.assertIn("المفهرسة محلياً", arabic["answer"])
+        self.assertIsNone(immediate_response("Can you tell me the exam date?"))
+        self.assertIsNone(immediate_response("What can you help me with about exam dates?"))
+
     def test_relevance_gate_rejects_unrelated_passages(self):
         unrelated = [
             {"text": "Doctoral application requirements and master admission results."},
@@ -61,6 +86,45 @@ class QuerySafetyTests(unittest.TestCase):
         chunk = {"text": "Calendrier des examens du premier semestre."}
 
         self.assertEqual(select_relevant_chunks("When are the first semester exams?", [chunk]), [chunk])
+
+    def test_french_student_notice_variants_and_small_typo_match_both_concepts(self):
+        notice_for_students = {"text": "Avis aux étudiants : calendrier des inscriptions."}
+        unrelated_notice = {"text": "Avis relatif aux marchés publics."}
+        unrelated_student_text = {"text": "Les étudiants suivent les examens du premier semestre."}
+        for phrase in (
+            "qui sont les avis aux etudinats",
+            "quels sont les avis aux étudiants",
+            "annonces aux étudiants",
+            "notes aux etudiants",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(
+                    select_relevant_chunks(
+                        phrase,
+                        [notice_for_students, unrelated_notice, unrelated_student_text],
+                    ),
+                    [notice_for_students],
+                )
+
+    def test_academic_year_end_requires_explicit_year_end_source_not_exam_dates(self):
+        question = "when we finish the year"
+        exam_dates = {"text": "Exams run from June 7 to June 30 during the academic year."}
+        year_end = {"text": "The academic year ends on July 15."}
+        french_year_end = {"text": "La fin de l'année universitaire est fixée au 15 juillet."}
+
+        self.assertTrue(is_academic_year_end_question(question))
+        self.assertFalse(is_academic_year_end_source(exam_dates["text"]))
+        self.assertTrue(is_academic_year_end_source(year_end["text"]))
+        self.assertEqual(
+            select_relevant_chunks(question, [exam_dates, year_end]),
+            [year_end],
+        )
+        self.assertEqual(
+            select_relevant_chunks("quand se termine l'année universitaire", [french_year_end]),
+            [french_year_end],
+        )
+        self.assertEqual(select_relevant_chunks(question, [exam_dates]), [])
+        self.assertIn("exam dates alone", refusal_response(question))
 
     def test_date_scope_rejects_january_request_against_june_source(self):
         source = {
@@ -91,9 +155,14 @@ class QuerySafetyTests(unittest.TestCase):
         question = "When are the exams?"
         self.assertTrue(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": None}]))
         self.assertTrue(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": 64}]))
+        self.assertTrue(has_uncertain_ocr_for_dates(
+            question,
+            [{"ocr": True, "ocr_confidence": 90, "ocr_warning": "OCR text, verify in the original"}],
+        ))
         self.assertFalse(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": 91}]))
         self.assertFalse(has_uncertain_ocr_for_dates("Who can register?", [{"ocr": True}]))
         self.assertIn("can't confirm the date", ocr_uncertainty_response(question))
+        self.assertIn("open the cited page", ocr_uncertainty_warning(question))
         repeated_text = "Exam dates\nJune 7\nJune 7\nJune 7"
         self.assertTrue(has_uncertain_ocr_for_dates(
             question,

@@ -109,6 +109,23 @@ class ApiStreamTests(unittest.TestCase):
         self.assertEqual(events[0]["citations"], [])
         self.assertIn("Hello!", events[1]["token"])
         self.assertEqual(events[2]["event"], "done")
+        self.assertTrue(events[2]["conversation"])
+        self.assertNotIn("total_time_s", events[2])
+
+    def test_capability_reply_bypasses_readiness_without_metrics_or_citations(self):
+        self.api.get_health = lambda: self.fail("Fast reply must bypass readiness checks")
+        request = types.SimpleNamespace(question="wihth what u can help me", stream=True)
+
+        response = asyncio.run(self.api.query_endpoint(request))
+
+        async def collect():
+            return [json.loads(item["data"]) async for item in response.body]
+
+        events = asyncio.run(collect())
+        self.assertEqual(events[0]["citations"], [])
+        self.assertIn("exam schedules", events[1]["token"])
+        self.assertTrue(events[2]["conversation"])
+        self.assertNotIn("total_time_s", events[2])
 
     def test_weak_retrieval_refuses_without_citations_or_model_call(self):
         class Store:
@@ -133,6 +150,7 @@ class ApiStreamTests(unittest.TestCase):
             return [json.loads(item) async for item in self.api.sse_query_generator("Where are January exams?")]
 
         events = asyncio.run(collect())
+        self.assertEqual(events[0]["source_status"], "no_relevant_source")
         self.assertEqual(events[0]["citations"], [])
         self.assertTrue(events[-1]["refused"])
         self.assertIsNone(events[-1]["office"])
@@ -186,16 +204,16 @@ class ApiStreamTests(unittest.TestCase):
         self.assertEqual(events[-1]["code"], "ollama_unavailable")
         self.assertNotIn("private socket detail", events[-1]["error"])
 
-    def test_ocr_uncertainty_stops_before_generation_and_clears_citations(self):
+    def test_ocr_uncertainty_stops_generation_and_keeps_citation_for_verification(self):
         chunk = {
-            "text": "Calendrier examen",
+            "text": "Calendrier examens\nJune 7 2027\nJune 7 2027\nJune 7 2027",
             "document_name": "calendar.pdf",
             "page_number": 1,
             "article_id": "Calendar",
             "institution": "Université tunisienne",
             "country": "Tunisie",
             "ocr": True,
-            "ocr_confidence": None,
+            "ocr_confidence": 77,
         }
 
         class Store:
@@ -209,6 +227,20 @@ class ApiStreamTests(unittest.TestCase):
             def _detect_query_language(question):
                 return "eng"
 
+            @staticmethod
+            def _format_context_and_citations(chunks, lang):
+                return "", [{
+                    "citation_index": 1,
+                    "document_name": "cal.pdf",
+                    "page_number": 1,
+                    "article_id": "Calendar",
+                    "institution": "Université tunisienne",
+                    "country": "Tunisie",
+                    "ocr": True,
+                    "ocr_confidence": 77,
+                    "ocr_warning": "OCR text, verify in the original",
+                }], ["Source [cal.pdf, P.1]: OCR text, verify in the original"]
+
         self.api.app_state = {"store": Store(), "generator": Generator()}
         self.api.requests.post = lambda *args, **kwargs: self.fail("Uncertain OCR must not call Ollama")
 
@@ -216,7 +248,10 @@ class ApiStreamTests(unittest.TestCase):
             return [json.loads(item) async for item in self.api.sse_query_generator("When are exams?")]
 
         events = asyncio.run(collect())
-        self.assertEqual(events[0]["citations"], [])
+        self.assertEqual(events[0]["source_status"], "uncertain_ocr")
+        self.assertEqual(events[0]["citations"][0]["document_name"], "cal.pdf")
+        self.assertEqual(events[0]["citations"][0]["page_number"], 1)
+        self.assertTrue(any("No exact dates are confirmed" in warning for warning in events[0]["warnings"]))
         self.assertTrue(events[-1]["refused"])
         self.assertTrue(events[-1]["uncertain"])
         self.assertIn("can't confirm the date", events[1]["token"])

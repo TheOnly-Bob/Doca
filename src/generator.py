@@ -19,6 +19,7 @@ from src.store import DocaVectorStore
 from src.offline_guard import assert_offline_runtime
 from src.query_safety import (
     has_uncertain_ocr_for_dates,
+    ocr_uncertainty_warning,
     refusal_response,
     select_relevant_chunks,
     select_date_scope_chunks,
@@ -136,14 +137,16 @@ class DocaGenerator:
             }
 
         if has_uncertain_ocr_for_dates(question, top_chunks):
+            _, citations, _ = self._format_context_and_citations(top_chunks, lang)
+            warnings = [ocr_uncertainty_warning(question)]
             return {
                 "question": question,
                 "answer": self._build_ocr_uncertainty_message(question, lang),
                 "is_refused": True,
                 "refusal_reason": "Date evidence has uncertain OCR",
                 "recommended_office": None,
-                "citations": [],
-                "warnings": ["OCR confidence is low or unavailable; confirm dates in the original official document."],
+                "citations": citations,
+                "warnings": warnings,
                 "max_similarity": max_sim,
                 "total_latency_s": round(time.perf_counter() - start_time, 3),
                 "tokens_per_sec": "n/a",
