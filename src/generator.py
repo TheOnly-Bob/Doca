@@ -17,6 +17,12 @@ import yaml
 
 from src.store import DocaVectorStore
 from src.offline_guard import assert_offline_runtime
+from src.query_safety import (
+    has_uncertain_ocr_for_dates,
+    refusal_response,
+    select_relevant_chunks,
+    select_date_scope_chunks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +46,9 @@ ABSOLUTE DIRECTIVES:
 3. IF ANSWER IS NOT IN THE CONTEXT:
    - Clearly state that the requested information is not mentioned in the available regulatory documents.
    - Never guess or offer speculative answers.
-   - Direct the student to the specific competent administrative office (e.g., Admissions and Student Affairs, Examinations Office, International Relations Office).
-4. LANGUAGE CONSISTENCY: Always respond strictly in the language of the student's question:
+   - Do not name a university, office, date, or procedure unless it is explicitly stated in the provided context.
+4. RESPONSE LENGTH: Answer in one to three concise sentences. Do not repeat the question or list unrelated regulations.
+5. LANGUAGE CONSISTENCY: Always respond strictly in the language of the student's question:
    - Respond in English if the question is in English.
    - Respond in Arabic if the question is in Arabic.
    - Respond in French if the question is in French.
@@ -104,18 +111,21 @@ class DocaGenerator:
 
         max_sim = retrieval_res["max_similarity"]
         is_answerable = retrieval_res["is_answerable"]
-        top_chunks = retrieval_res["results"]
+        top_chunks = select_date_scope_chunks(
+            question,
+            select_relevant_chunks(question, retrieval_res["results"]),
+        )
 
         # 2. Refusal / Abstention Routing
         if not is_answerable or not top_chunks:
-            refusal_response = self._build_refusal_message(question, lang)
+            refusal = self._build_refusal_message(question, lang)
             total_latency = round(time.perf_counter() - start_time, 3)
             return {
                 "question": question,
-                "answer": refusal_response["text"],
+                "answer": refusal["text"],
                 "is_refused": True,
                 "refusal_reason": f"Similarity below threshold ({max_sim:.4f} < {self.store.similarity_threshold:.2f})",
-                "recommended_office": refusal_response["office"],
+                "recommended_office": None,
                 "citations": [],
                 "warnings": [],
                 "max_similarity": max_sim,
@@ -123,6 +133,21 @@ class DocaGenerator:
                 "total_latency_s": total_latency,
                 "tokens_per_sec": "n/a",
                 "model_used": self.model
+            }
+
+        if has_uncertain_ocr_for_dates(question, top_chunks):
+            return {
+                "question": question,
+                "answer": self._build_ocr_uncertainty_message(question, lang),
+                "is_refused": True,
+                "refusal_reason": "Date evidence has uncertain OCR",
+                "recommended_office": None,
+                "citations": [],
+                "warnings": ["OCR confidence is low or unavailable; confirm dates in the original official document."],
+                "max_similarity": max_sim,
+                "total_latency_s": round(time.perf_counter() - start_time, 3),
+                "tokens_per_sec": "n/a",
+                "model_used": self.model,
             }
 
         # 3. Format Context and Citations
@@ -179,9 +204,10 @@ class DocaGenerator:
             "options": {
                 "temperature": self.temperature,
                 "top_p": 0.9,
-                "num_predict": 512
+                "num_predict": 192
             }
         }
+        payload["keep_alive"] = "5m"
         try:
             resp = requests.post(url, json=payload, timeout=120)
             resp.raise_for_status()
@@ -190,9 +216,15 @@ class DocaGenerator:
             eval_count = data.get("eval_count", 0)
             eval_dur_s = data.get("eval_duration", 0) / 1e9
             return response_text, eval_count, eval_dur_s
-        except Exception as e:
-            logger.error(f"[Doca Generator] Ollama invocation failed: {e}")
-            return f"Erreur de communication avec le modèle local Ollama: {e}", 0, 0.0
+        except requests.exceptions.RequestException as e:
+            logger.error("[Doca Generator] Ollama request failed: %s", type(e).__name__)
+            raise RuntimeError(
+                "The local language model could not complete this request. "
+                "Check the Ollama service and installed model."
+            ) from e
+        except (ValueError, TypeError) as e:
+            logger.exception("[Doca Generator] Ollama returned an invalid response")
+            raise RuntimeError("The local language model returned an invalid response.") from e
 
     def _format_context_and_citations(self, chunks: List[Dict[str, Any]], lang: str) -> tuple[str, List[Dict[str, Any]], List[str]]:
         """Formats context string for LLM and prepares citation metadata and warnings."""
@@ -206,6 +238,8 @@ class DocaGenerator:
             art = c["article_id"]
             inst = c["institution"]
             warn = c.get("ocr_warning")
+            if c.get("ocr") and c.get("ocr_confidence") is None:
+                warn = "OCR confidence is unavailable; verify the text in the original document"
 
             if lang == "ara":
                 block = (
@@ -254,64 +288,15 @@ class DocaGenerator:
 
         return "\n".join(context_blocks), citations, warnings
 
-    def _build_refusal_message(self, question: str, lang: str) -> Dict[str, str]:
-        """Constructs an explicit refusal message with the appropriate office referral in AR, FR, or EN."""
-        q_lower = question.lower()
+    def _build_refusal_message(self, question: str, lang: str) -> Dict[str, Optional[str]]:
+        """Return a short grounded abstention without inventing an office."""
+        return {"text": refusal_response(question), "office": None}
 
-        # Context-sensitive administrative office mapping (Trilingual)
-        if any(w in q_lower for w in [
-            "bourse", "منحة", "مالية", "سكن", "logement", "foyer",
-            "scholarship", "housing", "dorm", "financial aid", "grant"
-        ]):
-            office_en = "University Services Directorate / Scholarships and Student Housing Office"
-            office_fr = "Direction des Œuvres Universitaires / Service des Bourses et du Logement"
-            office_ar = "ديوان الخدمات الجامعية / مصلحة المنح والسكن الجامعي"
-        elif any(w in q_lower for w in [
-            "mobilité", "équivalence", "partenariat", "معادلة", "حركية", "تبادل",
-            "mobility", "equivalence", "exchange", "partnership"
-        ]):
-            office_en = "International Relations and Partnerships Office at your university"
-            office_fr = "Bureau des Relations Internationales et des Partenariats de votre université"
-            office_ar = "مكتب العلاقات الدولية والشراكات في جامعتك"
-        elif any(w in q_lower for w in [
-            "examen", "rattrapage", "note", "délibération", "امتحان", "تدارك", "روزنامة",
-            "exam", "exams", "examination", "test", "tests", "makeup", "retake", "deliberation", "grades"
-        ]):
-            office_en = "Examinations and Registrar's Office (Directorate of Studies)"
-            office_fr = "Service des Examens et de la Scolarité (Direction des Études)"
-            office_ar = "مصلحة الامتحانات وشؤون الطلبة (إدارة الدراسات)"
-        elif any(w in q_lower for w in [
-            "frais", "معاليم", "رسوم", "inscription", "تسجيل", "master", "ماجستير",
-            "fee", "fees", "tuition", "registration", "enrolment", "enrollment", "admission"
-        ]):
-            office_en = "Admissions and Student Affairs Office (Directorate of Studies)"
-            office_fr = "Service de la Scolarité et des Inscriptions (Direction des Études)"
-            office_ar = "مصلحة التسجيل والشؤون الطلابية (إدارة الدراسات)"
-        else:
-            office_en = "General Secretariat / Academic Affairs Office"
-            office_fr = "Secrétariat Général / Service de la Scolarité de l'établissement"
-            office_ar = "الكتابة العامة / مصلحة الشؤون الطلابية بالمؤسسة"
+    @staticmethod
+    def _build_ocr_uncertainty_message(question: str, lang: str) -> str:
+        from src.query_safety import ocr_uncertainty_response
 
-        if lang == "ara":
-            text = (
-                f"عذراً، هذه المعلومة غير مذكورة في النصوص والوثائق التنظيمية المتوفرة حالياً.\n"
-                f"لتفادي أي معلومة غير دقيقة، يرجى التوجه مباشرة إلى: **{office_ar}**."
-            )
-            office = office_ar
-        elif lang == "eng":
-            text = (
-                f"Sorry, this information is not mentioned in the currently available regulatory documents.\n"
-                f"To avoid inaccurate information, please contact directly: **{office_en}**."
-            )
-            office = office_en
-        else:
-            text = (
-                f"Désolé, cette information ne figure pas dans les documents réglementaires actuellement disponibles.\n"
-                f"Afin d'éviter toute approximation, veuillez contacter directement le : **{office_fr}**."
-            )
-            office = office_fr
-
-        return {"text": text, "office": office}
+        return ocr_uncertainty_response(question)
 
     @staticmethod
     def _detect_query_language(query: str) -> str:

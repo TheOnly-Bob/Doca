@@ -206,10 +206,21 @@ export default function DocaChatPage() {
                 )
               );
             } else if (data.event === "error") {
+              setActiveSnippet(null);
               setMessages((prev) =>
                 prev.map((msg) =>
                     msg.id === docaMessageId
-                      ? { ...msg, text: `Local model error: ${data.error || "Unknown Ollama error"}` }
+                      ? {
+                          ...msg,
+                          text: data.error || "The local request failed. Check Doca and Ollama status.",
+                          citations: [],
+                          warnings: [],
+                          refused: false,
+                          office: undefined,
+                          ttft_s: undefined,
+                          total_time_s: undefined,
+                          tokens_per_sec: undefined
+                        }
                       : msg
                 )
               );
@@ -220,13 +231,26 @@ export default function DocaChatPage() {
         }
       }
     } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
+      const errorMessage =
+        err instanceof TypeError
+          ? "Cannot reach the local Doca API at 127.0.0.1:8000. Start the backend and retry."
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      setActiveSnippet(null);
       setMessages((prev) =>
         prev.map((msg) =>
           msg.id === docaMessageId
             ? {
                 ...msg,
-                text: `Erreur de connexion au serveur local Doca: ${errorMessage}`
+                text: errorMessage,
+                citations: [],
+                warnings: [],
+                refused: false,
+                office: undefined,
+                ttft_s: undefined,
+                total_time_s: undefined,
+                tokens_per_sec: undefined
               }
             : msg
         )

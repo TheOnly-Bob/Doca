@@ -33,6 +33,15 @@ from src.store import DocaVectorStore, CHROMA_DIR
 from src.generator import DocaGenerator, SYSTEM_PROMPT, load_config
 from src.offline_guard import check_offline_status
 from src.readiness import build_readiness_report, check_ollama_model, count_scoped_chunks
+from src.query_safety import (
+    has_uncertain_ocr_for_dates,
+    immediate_response,
+    ocr_uncertainty_response,
+    ollama_error_payload,
+    refusal_response,
+    select_relevant_chunks,
+    select_date_scope_chunks,
+)
 import requests
 
 logging.basicConfig(level=logging.INFO)
@@ -174,8 +183,8 @@ def get_offline_status():
 async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
     """
     Streams the query execution over Server-Sent Events (SSE):
-    1. Yields 'retrieval' event with citations and similarity score.
-    2. If threshold is not met, yields 'refusal' with administrative redirection and ends.
+    1. Yields 'meta' event with relevant citations and similarity score.
+    2. If evidence is insufficient, yields a short refusal without citations and ends.
     3. If threshold is met, streams generated tokens from Ollama with TTFT measurement.
     4. Yields 'done' event with final metrics.
     """
@@ -187,14 +196,65 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
     
     # 1. Retrieval
     retrieval_start = time.perf_counter()
-    retrieved = store.retrieve(question, top_k=3, country=generator.country)
+    try:
+        retrieved = store.retrieve(question, top_k=3, country=generator.country)
+    except Exception:
+        logger.exception("[Doca SSE] Local document retrieval failed")
+        yield json.dumps({
+            "event": "error",
+            "code": "retrieval_error",
+            "error": "Local document search failed. Check the Doca index and restart the backend.",
+        })
+        return
     retrieval_time = time.perf_counter() - retrieval_start
-    
-    chunks = retrieved["results"]
+
+    chunks = select_date_scope_chunks(
+        question,
+        select_relevant_chunks(question, retrieved["results"]),
+    )
     best_score = retrieved.get("max_similarity", 0.0)
-    threshold_met = retrieved.get("is_answerable", False)
-    
-    # Format citations
+    threshold_met = retrieved.get("is_answerable", False) and bool(chunks)
+
+    if not threshold_met:
+        yield json.dumps({
+            "event": "meta",
+            "language": lang,
+            "best_score": round(best_score, 4),
+            "threshold_met": False,
+            "citations": [],
+            "warnings": [],
+            "retrieval_time_s": round(retrieval_time, 4)
+        })
+        yield json.dumps({"event": "token", "token": refusal_response(question)})
+        yield json.dumps({
+            "event": "done",
+            "refused": True,
+            "office": None,
+            "total_time_s": round(time.perf_counter() - start_total, 3)
+        })
+        return
+
+    if has_uncertain_ocr_for_dates(question, chunks):
+        yield json.dumps({
+            "event": "meta",
+            "language": lang,
+            "best_score": round(best_score, 4),
+            "threshold_met": False,
+            "citations": [],
+            "warnings": [],
+            "retrieval_time_s": round(retrieval_time, 4)
+        })
+        yield json.dumps({"event": "token", "token": ocr_uncertainty_response(question)})
+        yield json.dumps({
+            "event": "done",
+            "refused": True,
+            "uncertain": True,
+            "office": None,
+            "total_time_s": round(time.perf_counter() - start_total, 3)
+        })
+        return
+
+    # Format citations only after the relevance and confidence gates pass.
     _, citations, warnings = generator._format_context_and_citations(chunks, lang)
     
     # Yield initial metadata event
@@ -208,29 +268,14 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
         "retrieval_time_s": round(retrieval_time, 4)
     })
     
-    # 2. Strict Refusal Check
-    if not threshold_met or not chunks:
-        referral = generator._get_administrative_referral(question, lang)
-        yield json.dumps({
-            "event": "token",
-            "token": referral["text"]
-        })
-        yield json.dumps({
-            "event": "done",
-            "refused": True,
-            "office": referral["office"],
-            "total_time_s": round(time.perf_counter() - start_total, 3)
-        })
-        return
-
-    # 3. Stream from Ollama
+    # 2. Stream from Ollama
     context_str, _, _ = generator._format_context_and_citations(chunks, lang)
     if lang == "ara":
-        prompt = f"CONTEXT:\n{context_str}\n\nQUESTION:\n{question}\n\nDETAILED ANSWER (in Arabic, citing [Document, Page, Article]):"
+        prompt = f"CONTEXT:\n{context_str}\n\nQUESTION:\n{question}\n\nConcise answer in Arabic (one to three sentences, citing [Document, Page, Article]):"
     elif lang == "fra":
-        prompt = f"CONTEXTE:\n{context_str}\n\nQUESTION:\n{question}\n\nRÉPONSE DÉTAILLÉE (en Français, avec citations [Document, Page, Article]):"
+        prompt = f"CONTEXTE:\n{context_str}\n\nQUESTION:\n{question}\n\nRéponse concise en français (une à trois phrases, avec citations [Document, Page, Article]):"
     else:
-        prompt = f"CONTEXT:\n{context_str}\n\nQUESTION:\n{question}\n\nDETAILED ANSWER (in English, citing [Document, Page, Article]):"
+        prompt = f"CONTEXT:\n{context_str}\n\nQUESTION:\n{question}\n\nConcise answer in English (one to three sentences, citing [Document, Page, Article]):"
 
     ollama_url = f"{generator.base_url}/api/generate"
     payload = {
@@ -241,9 +286,10 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
         "options": {
             "temperature": generator.temperature,
             "top_p": 0.9,
-            "num_predict": 512,
+            "num_predict": 192,
             "num_ctx": 2048
-        }
+        },
+        "keep_alive": "5m",
     }
     
     ttft = None
@@ -251,7 +297,7 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
     gen_start = time.perf_counter()
     
     try:
-        with requests.post(ollama_url, json=payload, stream=True, timeout=120) as r:
+        with requests.post(ollama_url, json=payload, stream=True, timeout=(3, 120)) as r:
             r.raise_for_status()
             for line in r.iter_lines():
                 if not line:
@@ -274,11 +320,34 @@ async def sse_query_generator(question: str) -> AsyncGenerator[str, None]:
                 
                 if data.get("done", False):
                     break
-    except Exception as e:
-        logger.error(f"[Doca SSE] Ollama streaming error: {e}")
+    except requests.exceptions.RequestException as e:
+        logger.error("[Doca SSE] Ollama streaming request failed: %s", type(e).__name__)
+        yield json.dumps({
+            "event": "meta",
+            "language": lang,
+            "best_score": round(best_score, 4),
+            "threshold_met": False,
+            "citations": [],
+            "warnings": [],
+            "retrieval_time_s": round(retrieval_time, 4)
+        })
+        yield json.dumps(ollama_error_payload(e))
+        return
+    except (ValueError, KeyError):
+        logger.exception("[Doca SSE] Invalid Ollama response")
+        yield json.dumps({
+            "event": "meta",
+            "language": lang,
+            "best_score": round(best_score, 4),
+            "threshold_met": False,
+            "citations": [],
+            "warnings": [],
+            "retrieval_time_s": round(retrieval_time, 4)
+        })
         yield json.dumps({
             "event": "error",
-            "error": str(e)
+            "code": "ollama_invalid_response",
+            "error": "Ollama returned an invalid response. Check the local model service.",
         })
         return
         
@@ -303,6 +372,43 @@ async def query_endpoint(req: QueryRequest):
     Unified query endpoint supporting both SSE streaming (stream=True)
     and synchronous single-payload JSON response (stream=False).
     """
+    direct_response = immediate_response(req.question)
+    if direct_response:
+        if req.stream:
+            async def event_generator():
+                start = time.perf_counter()
+                yield {"data": json.dumps({
+                    "event": "meta",
+                    "language": direct_response["language"],
+                    "best_score": 0.0,
+                    "threshold_met": direct_response["intent"] != "clarification",
+                    "citations": [],
+                    "warnings": [],
+                    "retrieval_time_s": 0.0,
+                })}
+                yield {"data": json.dumps({
+                    "event": "token",
+                    "token": direct_response["answer"],
+                })}
+                yield {"data": json.dumps({
+                    "event": "done",
+                    "refused": direct_response["intent"] == "clarification",
+                    "conversation": direct_response["intent"] != "clarification",
+                    "office": None,
+                    "total_time_s": round(time.perf_counter() - start, 3),
+                })}
+            return EventSourceResponse(event_generator())
+        return {
+            "question": req.question,
+            "answer": direct_response["answer"],
+            "is_refused": direct_response["intent"] == "clarification",
+            "recommended_office": None,
+            "citations": [],
+            "warnings": [],
+            "total_latency_s": 0.0,
+            "model_used": None,
+        }
+
     readiness = get_health()
     if not readiness["ready"]:
         raise HTTPException(status_code=503, detail=readiness["issues"])

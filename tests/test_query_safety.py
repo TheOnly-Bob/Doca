@@ -1,0 +1,116 @@
+import unittest
+
+from src.query_safety import (
+    fast_response,
+    has_uncertain_ocr_for_dates,
+    immediate_response,
+    normalize_query,
+    ocr_uncertainty_response,
+    ollama_error_payload,
+    refusal_response,
+    select_relevant_chunks,
+    select_date_scope_chunks,
+)
+
+
+class QuerySafetyTests(unittest.TestCase):
+    def test_exact_greetings_are_answered_without_model_intent(self):
+        for phrase, language in (("hi", "eng"), ("bonjour!", "fra"), ("مرحبا", "ara")):
+            with self.subTest(phrase=phrase):
+                reply = fast_response(phrase)
+                self.assertIsNotNone(reply)
+                self.assertEqual(reply["intent"], "greeting")
+                self.assertEqual(reply["language"], language)
+                self.assertEqual(reply["answer"][:1], reply["answer"][:1].upper())
+
+    def test_simple_language_capability_question_gets_fast_response(self):
+        reply = fast_response("est ce que je peut parle en anglais avec toi ??")
+
+        self.assertIsNotNone(reply)
+        self.assertEqual(reply["intent"], "language")
+        self.assertEqual(reply["language"], "fra")
+        self.assertIn("anglais", reply["answer"])
+
+    def test_arabic_language_capability_question_gets_arabic_fast_response(self):
+        reply = fast_response("هل يمكنني التحدث باللغة الإنجليزية؟")
+
+        self.assertIsNotNone(reply)
+        self.assertEqual(reply["intent"], "language")
+        self.assertEqual(reply["language"], "ara")
+        self.assertIn("الإنجليزية", reply["answer"])
+
+    def test_fast_intents_do_not_match_regulatory_questions(self):
+        self.assertIsNone(fast_response("hello, when are the exams?"))
+        self.assertIsNone(fast_response("Can I speak to admissions about exams?"))
+
+    def test_generic_holiday_question_asks_for_missing_scope(self):
+        reply = immediate_response("when the holiday came?")
+
+        self.assertEqual(reply["intent"], "clarification")
+        self.assertIn("Which holiday and academic year", reply["answer"])
+
+    def test_relevance_gate_rejects_unrelated_passages(self):
+        unrelated = [
+            {"text": "Doctoral application requirements and master admission results."},
+            {"text": "Article 4: registration in the masters program."},
+        ]
+
+        self.assertEqual(select_relevant_chunks("when does the holiday start?", unrelated), [])
+
+    def test_relevance_gate_keeps_matching_passages_across_languages(self):
+        chunk = {"text": "Calendrier des examens du premier semestre."}
+
+        self.assertEqual(select_relevant_chunks("When are the first semester exams?", [chunk]), [chunk])
+
+    def test_date_scope_rejects_january_request_against_june_source(self):
+        source = {
+            "text": "The examinations run in June 2027.",
+            "ocr": False,
+        }
+        retrieved = select_relevant_chunks("Where are the January exams?", [source])
+
+        self.assertEqual(retrieved, [source])
+        self.assertEqual(select_date_scope_chunks("Where are the January exams?", retrieved), [])
+
+    def test_explicit_year_must_match_source(self):
+        source = {"text": "Exam schedule for June 2027."}
+
+        self.assertEqual(
+            select_date_scope_chunks("When are the exams in 2026?", [source]),
+            [],
+        )
+
+    def test_abstention_does_not_invent_an_office_or_university(self):
+        answer = refusal_response("Where are the January exams?")
+
+        self.assertIn("administration", answer)
+        self.assertNotIn("Jendouba", answer)
+        self.assertNotIn("office", answer.lower())
+
+    def test_date_answers_from_low_or_unknown_confidence_ocr_are_uncertain(self):
+        question = "When are the exams?"
+        self.assertTrue(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": None}]))
+        self.assertTrue(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": 64}]))
+        self.assertFalse(has_uncertain_ocr_for_dates(question, [{"ocr": True, "ocr_confidence": 91}]))
+        self.assertFalse(has_uncertain_ocr_for_dates("Who can register?", [{"ocr": True}]))
+        self.assertIn("can't confirm the date", ocr_uncertainty_response(question))
+        repeated_text = "Exam dates\nJune 7\nJune 7\nJune 7"
+        self.assertTrue(has_uncertain_ocr_for_dates(
+            question,
+            [{"ocr": True, "ocr_confidence": 90, "text": repeated_text}],
+        ))
+
+    def test_ollama_transport_errors_are_actionable_and_not_raw_exceptions(self):
+        class ConnectionError(Exception):
+            pass
+
+        payload = ollama_error_payload(ConnectionError("raw socket details"))
+        self.assertEqual(payload["code"], "ollama_unavailable")
+        self.assertNotIn("raw socket details", payload["error"])
+
+    def test_normalization_strips_accents_and_punctuation(self):
+        self.assertEqual(normalize_query("Bonjours?!"), "bonjours")
+
+
+if __name__ == "__main__":
+    unittest.main()
