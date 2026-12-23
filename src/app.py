@@ -1,10 +1,9 @@
 """
 Doca - Streamlit Web Application
-Trilingual (English / French / Arabic RTL) regulatory assistant for Algerian-Tunisian border universities (5+5).
+Trilingual (English / French / Arabic RTL) regulatory assistant for Tunisian universities.
 Features:
 - Language toggle (English, Français, العربية) with dynamic RTL/LTR stylesheet switching
 - Clickable citation cards with page, article, institution, and OCR confidence inspector
-- Side-by-side cross-border comparative view for student mobility and equivalences (5+5)
 - Live offline proof & network isolation diagnostic widget
 """
 
@@ -23,11 +22,13 @@ import yaml
 
 from src.generator import DocaGenerator
 from src.offline_guard import check_offline_status
+from src.readiness import build_readiness_report, check_ollama_model, count_scoped_chunks
+from src.store import CHROMA_DIR
 
 
 # Page Configuration
 st.set_page_config(
-    page_title="Doca — University Regulatory Assistant (5+5)",
+    page_title="Doca — Tunisian University Assistant",
     page_icon="🎓",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -112,11 +113,29 @@ def apply_custom_styles(is_rtl: bool):
 
 
 def main():
-    gen = get_generator()
+    try:
+        gen = get_generator()
+    except Exception as exc:
+        st.title("Doca — Tunisian University Assistant")
+        st.error(f"The local embedding model or index could not be initialized: {exc}")
+        st.info("Prepare the local embedding cache as described in README.md. Doca will not download models at runtime.")
+        st.stop()
+
+    doc_dir = ROOT_DIR / "data" / "docs"
+    health = build_readiness_report(
+        ollama=check_ollama_model(gen.base_url, gen.model),
+        model_name=gen.model,
+        embedding_model_name=gen.config.get("embeddings", {}).get("model_name", gen.store.model_name),
+        embedding_error=None,
+        source_pdf_count=len(list(doc_dir.rglob("*.pdf"))) if doc_dir.exists() else 0,
+        vector_index_exists=CHROMA_DIR.exists(),
+        indexed_chunks=count_scoped_chunks(gen.store.collection, gen.country),
+        docs_directory=doc_dir,
+    )
 
     # --- SIDEBAR ---
     with st.sidebar:
-        st.image("https://img.icons8.com/fluency/96/graduation-cap.png", width=64)
+        st.markdown("🎓")
         st.title("Doca Settings")
 
         # 1. Trilingual Selector
@@ -134,23 +153,7 @@ def main():
 
         st.divider()
 
-        # 2. Mode Selector
-        if is_arabic:
-            mode_title = "نمط الاستفسار :"
-            mode_opts = ["استفسار عام (Standard)", "حركية وتبادل عبر الحدود (Cross-Border 5+5)"]
-        elif is_french:
-            mode_title = "Mode de recherche :"
-            mode_opts = ["Standard (Recherche générale)", "Cross-Border (Mobilité 5+5 & Équivalences)"]
-        else:
-            mode_title = "Inquiry Mode :"
-            mode_opts = ["Standard (General regulations)", "Cross-Border (5+5 Mobility & Equivalences)"]
-
-        mode = st.radio(mode_title, options=mode_opts, index=0)
-        is_cross_border = "Cross-Border" in mode or "عبر الحدود" in mode
-
-        st.divider()
-
-        # 3. Offline Verification Widget
+        # 2. Offline Verification Widget
         if is_arabic:
             audit_header = "🛡️ الفحص الأمني وفحص العزلة"
             audit_expander = "حالة الاتصال بالشبكة"
@@ -177,6 +180,8 @@ def main():
             audit_caption = "100% offline & local. Zero data leaves this machine."
 
         st.subheader(audit_header)
+        if not health["ready"]:
+            st.warning("\n\n".join(health["issues"]))
         with st.expander(audit_expander, expanded=False):
             if st.button(audit_btn):
                 with st.spinner(audit_spinner):
@@ -189,12 +194,12 @@ def main():
                     st.write(f"**Local Ollama (127.0.0.1:11434):** {'🟢 Online' if stat['local_ollama_reachable'] else '🔴 Unreachable'}")
                     st.write(f"**HuggingFace Cache:** `HF_HUB_OFFLINE=1`")
                     st.write(f"**LLM Model:** `{gen.model}`")
-                    st.write(f"**Indexed Chunks:** {gen.store.collection.count()} fragments")
+                    st.write(f"**Indexed Chunks:** {count_scoped_chunks(gen.store.collection, gen.country)} fragments")
             else:
                 st.caption(audit_caption)
 
         st.divider()
-        st.caption("Doca Project — 9th Algerian-Tunisian Border Universities Meeting (5+5)")
+        st.caption("Doca — Local assistant for Tunisian universities")
 
     # --- MAIN CONTENT ---
     # Header Banner
@@ -202,32 +207,23 @@ def main():
         st.markdown("""
         <div class="doca-header">
             <h2>🎓 دوكا (Doca) — المساعد القانوني الجامعي المحلي</h2>
-            <p>مشروع اللقاء التاسع لجامعات الحدود التونسية-الجزائرية (5+5) | المعهد العالي للإعلامية بالكاف & الجامعات الشريكة</p>
+            <p>مساعد محلي وخاص للأنظمة الجامعية في تونس.</p>
         </div>
         """, unsafe_allow_html=True)
     elif is_french:
         st.markdown("""
         <div class="doca-header">
             <h2>🎓 Doca — Assistant Réglementaire Universitaire Local</h2>
-            <p>9ème Rencontre des Universités Frontalières Algéro-Tunisiennes (5+5) | ISI Kef / Univ Jendouba & Partenaires Algériens</p>
+            <p>Assistant local et privé pour les réglementations des universités tunisiennes.</p>
         </div>
         """, unsafe_allow_html=True)
     else:
         st.markdown("""
         <div class="doca-header">
             <h2>🎓 Doca — Local University Regulatory Assistant</h2>
-            <p>9th Algerian-Tunisian Border Universities Meeting (5+5) | ISI Kef / University of Jendouba & Algerian Partners</p>
+            <p>Local, private assistant for regulations at Tunisian universities.</p>
         </div>
         """, unsafe_allow_html=True)
-
-    # Cross-Border Advisory Banner
-    if is_cross_border:
-        if is_arabic:
-            st.warning("⚠️ **ملاحظة هامة للحركية الطلابية (5+5):** تُعرض الإجراءات والاتفاقيات بشكل مقارن بين الجانبين، ويرجى التأكيد النهائي مع مكتب العلاقات الدولية بالمؤسسة.")
-        elif is_french:
-            st.warning("⚠️ **Avis de Mobilité Étudiante (5+5) :** Les réglementations sont présentées en parallèle pour chaque pays. À confirmer impérativement auprès du Bureau des Relations Internationales.")
-        else:
-            st.warning("⚠️ **Cross-Border Student Mobility Advisory (5+5):** Regulations are presented comparatively for both countries. Must be confirmed directly with the International Relations Office.")
 
     # Quick Sample Questions
     quick_sample_label = (
@@ -244,7 +240,7 @@ def main():
             q_selected = "ما هي تواريخ امتحانات السداسي الأول ودورة التدارك؟"
         if quick_cols[1].button("🎓 التسجيل في الماجستير"):
             q_selected = "ما هي مراحل التسجيل الإداري بعد القبول الأولي في الماجستير؟"
-        if quick_cols[2].button("🔄 حركية ومعادلة 5+5"):
+        if quick_cols[2].button("🔄 الحركية والمعادلة"):
             q_selected = "ما هي إجراءات وشروط معادلة الشهادات والحركية الطلابية؟"
         if quick_cols[3].button("💰 رسوم الطلبة الأجانب"):
             q_selected = "ما هي رسوم التسجيل للطلبة الأجانب؟"
@@ -261,9 +257,9 @@ def main():
         if quick_cols[0].button("📅 Exam Schedule"):
             q_selected = "When are the first semester exams and the retake session scheduled?"
         if quick_cols[1].button("🎓 Master Registration"):
-            q_selected = "What are the administrative registration steps for the SIW Master program after admission?"
-        if quick_cols[2].button("🔄 5+5 Mobility"):
-            q_selected = "What are the student mobility and degree equivalence procedures between ISI Kef and Algerian universities?"
+            q_selected = "What are the administrative registration steps for a master's program after admission?"
+        if quick_cols[2].button("🔄 Mobility & Equivalence"):
+            q_selected = "What are the university rules for student mobility and degree equivalence?"
         if quick_cols[3].button("💰 International Fees"):
             q_selected = "What are the tuition and registration fees for international students?"
 
@@ -292,44 +288,10 @@ def main():
     )
     
     if st.button(submit_label, type="primary") and user_query:
-        with st.spinner(spinner_text):
-            
-            if is_cross_border:
-                # DUAL CROSS-BORDER RETRIEVAL
-                res = gen.answer_cross_border(user_query)
-                cb_title = (
-                    "نتائج المقارنة عبر الحدود (5+5)" if is_arabic
-                    else ("Résultats Comparatifs Transfrontaliers (5+5)" if is_french
-                          else "Cross-Border Comparative Results (5+5)")
-                )
-                st.subheader(cb_title)
-                
-                col_tn, col_dz = st.columns(2)
-                
-                with col_tn:
-                    tn_header = (
-                        "### 🇹🇳 تونس — المعهد العالي للإعلامية بالكاف / جامعة جندوبة" if is_arabic
-                        else ("### 🇹🇳 Tunisie — ISI Kef / Univ Jendouba" if is_french
-                              else "### 🇹🇳 Tunisia — ISI Kef / Univ Jendouba")
-                    )
-                    st.markdown(tn_header)
-                    display_answer_card(res["tunisia"], lang_code)
-                    
-                with col_dz:
-                    dz_header = (
-                        "### 🇩🇿 الجزائر — الجامعة الشريكة" if is_arabic
-                        else ("### 🇩🇿 Algérie — Université Partenaire" if is_french
-                              else "### 🇩🇿 Algeria — Partner University")
-                    )
-                    st.markdown(dz_header)
-                    display_answer_card(res["algeria"], lang_code)
-
-                st.info(f"📌 **{res['advisory_note']}**")
-                time_label = "الوقت الإجمالي للمعالجة" if is_arabic else ("Temps total de traitement" if is_french else "Total processing time")
-                st.caption(f"⏱️ {time_label} : {res['total_latency_s']}s")
-
-            else:
-                # STANDARD SINGLE PIPELINE
+        if not health["ready"]:
+            st.error("Doca is not ready to answer yet. Resolve the local setup items shown in the sidebar first.")
+        else:
+            with st.spinner(spinner_text):
                 res = gen.answer_question(user_query)
                 display_answer_card(res, lang_code)
 

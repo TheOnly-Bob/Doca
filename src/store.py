@@ -1,7 +1,7 @@
 """
 Doca - Vector Store & Retrieval Engine (ChromaDB + Multilingual Embeddings)
-Indexes regulatory chunks with metadata filtering (country, institution, page, article_id, ocr, ocr_confidence).
-Supports similarity threshold cutoff and dual-side retrieval for cross-border mobility queries.
+Indexes Tunisian university regulatory chunks with provenance metadata.
+Supports similarity threshold cutoff and local metadata filtering.
 Operates with local cached embeddings (HF_HUB_OFFLINE=1).
 """
 
@@ -180,27 +180,6 @@ class DocaVectorStore:
             "is_answerable": is_answerable,
             "results": retrieved_items
         }
-
-    def retrieve_cross_border(self, query: str, top_k: int = 3) -> Dict[str, Any]:
-        """
-        Performs dual isolated retrievals for cross-border / mobility queries:
-        one for Tunisia, one for Algeria.
-        """
-        tunisia_res = self.retrieve(query, top_k=top_k, country="Tunisie")
-        algeria_res = self.retrieve(query, top_k=top_k, country="Algérie")
-
-        return {
-            "query": query,
-            "tunisia": tunisia_res,
-            "algeria": algeria_res,
-            "cross_border": True,
-            "advisory_note": (
-                "Must be confirmed directly with the International Relations Office / "
-                "À confirmer impérativement auprès du Bureau des Relations Internationales / "
-                "يرجى التأكيد مع مكتب العلاقات الدولية"
-            )
-        }
-
 
 def index_ingested_chunks():
     """CLI helper to index data/ingested_chunks.json."""

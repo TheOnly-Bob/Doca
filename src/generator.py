@@ -31,10 +31,10 @@ def load_config() -> dict:
     return {}
 
 
-SYSTEM_PROMPT = """You are "Doca", the local and private university regulatory assistant for the Algerian-Tunisian border universities meeting (5+5), including ISI Kef / University of Jendouba and its partners.
+SYSTEM_PROMPT = """You are "Doca", a local and private university regulatory assistant for universities in Tunisia.
 
 ABSOLUTE DIRECTIVES:
-1. STRICT GROUNDING: Answer ONLY using facts directly stated in the provided regulatory context. NEVER invent, hallucinate, or extrapolate facts, dates, articles, or regulations.
+1. STRICT GROUNDING: Answer ONLY using facts directly stated in the provided official Tunisian university regulatory context. NEVER invent, hallucinate, or extrapolate facts, dates, articles, or regulations.
 2. MANDATORY CITATIONS: For each statement or claim, explicitly cite its exact origin in this format:
    [Document: <filename>, Page: <page_number>, Article/Section: <article_id>]
 3. IF ANSWER IS NOT IN THE CONTEXT:
@@ -77,13 +77,13 @@ class DocaGenerator:
         self.config = config or load_config()
         self.base_url = self.config.get("llm", {}).get("base_url", "http://localhost:11434")
         self.model = self.config.get("llm", {}).get("model", "qwen2.5:7b-instruct")
+        self.country = self.config.get("scope", {}).get("country", "Tunisie")
         self.temperature = float(self.config.get("llm", {}).get("temperature", 0.0))
         self.store = DocaVectorStore(similarity_threshold=float(self.config.get("retrieval", {}).get("similarity_threshold", 0.40)))
 
     def answer_question(
         self,
         question: str,
-        country: Optional[str] = None,
         institution: Optional[str] = None
     ) -> Dict[str, Any]:
         """
@@ -98,7 +98,7 @@ class DocaGenerator:
         retrieval_res = self.store.retrieve(
             query=question,
             top_k=self.config.get("retrieval", {}).get("top_k", 3),
-            country=country,
+            country=self.country,
             institution=institution
         )
 
@@ -166,33 +166,6 @@ class DocaGenerator:
             "llm_latency_s": round(llm_latency, 3),
             "tokens_per_sec": tokens_per_sec,
             "model_used": self.model
-        }
-
-    def answer_cross_border(self, question: str) -> Dict[str, Any]:
-        """
-        Handles mobility, double-degree, and equivalence inquiries by generating
-        side-by-side answers for Tunisia and Algeria.
-        """
-        assert_offline_runtime()
-        start_time = time.perf_counter()
-        
-        # Parallel retrievals
-        cb_res = self.store.retrieve_cross_border(question)
-        tunisia_chunks = cb_res["tunisia"]["results"]
-        algeria_chunks = cb_res["algeria"]["results"]
-
-        ans_tunisia = self.answer_question(question, country="Tunisie")
-        ans_algeria = self.answer_question(question, country="Algérie")
-
-        total_latency = round(time.perf_counter() - start_time, 3)
-
-        return {
-            "question": question,
-            "tunisia": ans_tunisia,
-            "algeria": ans_algeria,
-            "advisory_note": cb_res["advisory_note"],
-            "cross_border": True,
-            "total_latency_s": total_latency
         }
 
     def _invoke_ollama(self, prompt: str) -> tuple[str, int, float]:
@@ -294,12 +267,12 @@ class DocaGenerator:
             office_fr = "Direction des Œuvres Universitaires / Service des Bourses et du Logement"
             office_ar = "ديوان الخدمات الجامعية / مصلحة المنح والسكن الجامعي"
         elif any(w in q_lower for w in [
-            "mobilité", "équivalence", "partenariat", "frontalière", "معادلة", "حركية", "تبادل",
-            "mobility", "equivalence", "exchange", "partnership", "border"
+            "mobilité", "équivalence", "partenariat", "معادلة", "حركية", "تبادل",
+            "mobility", "equivalence", "exchange", "partnership"
         ]):
-            office_en = "International Relations and Partnerships Office (ISI Kef / University of Jendouba)"
-            office_fr = "Bureau des Relations Internationales et des Partenariats (ISI Kef / Univ Jendouba)"
-            office_ar = "مكتب العلاقات الدولية والشراكات (المعهد العالي للإعلامية بالكاف / جامعة جندوبة)"
+            office_en = "International Relations and Partnerships Office at your university"
+            office_fr = "Bureau des Relations Internationales et des Partenariats de votre université"
+            office_ar = "مكتب العلاقات الدولية والشراكات في جامعتك"
         elif any(w in q_lower for w in [
             "examen", "rattrapage", "note", "délibération", "امتحان", "تدارك", "روزنامة",
             "exam", "exams", "examination", "test", "tests", "makeup", "retake", "deliberation", "grades"

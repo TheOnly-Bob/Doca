@@ -1,0 +1,14 @@
+beautifulsoup4
+chromadb
+fastapi
+numpy
+Pillow
+pymupdf
+pytesseract
+PyYAML
+requests
+sentence-transformers
+sse-starlette
+streamlit
+tabulate
+uvicorn[standard]

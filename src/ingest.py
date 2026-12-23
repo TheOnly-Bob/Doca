@@ -27,16 +27,9 @@ def load_config() -> dict:
 
 
 def determine_metadata(file_path: Path, config: dict) -> tuple[str, str]:
-    path_str = str(file_path).lower()
-    if any(k in path_str for k in ["algerie", "algeria", "dz", "tarf", "annaba", "souk"]):
-        alg_cfg = config.get("institutions", {}).get("algeria", {})
-        return (
-            alg_cfg.get("name", "Université Partenaire Algérienne (El Tarf / Annaba)"),
-            alg_cfg.get("country", "Algérie")
-        )
-    tun_cfg = config.get("institutions", {}).get("tunisia", {})
+    tun_cfg = config.get("institutions", {}).get("default", {})
     return (
-        tun_cfg.get("name", "ISI Kef / Université de Jendouba"),
+        tun_cfg.get("name", "Université tunisienne"),
         tun_cfg.get("country", "Tunisie")
     )
 
