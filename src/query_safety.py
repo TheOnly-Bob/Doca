@@ -36,6 +36,7 @@ _SYNONYMS = (
     {"master", "masters", "mastère", "mastere", "ماجستير", "ماستر"},
     {"fee", "fees", "tuition", "frais", "معاليم", "رسوم"},
     {"notice", "notices", "avis", "annonce", "annonces", "note", "notes", "communique", "communiques", "بلاغ", "إعلان"},
+    {"institute", "institutes", "institut", "instituts", "faculty", "faculties", "faculte", "facultes", "college", "colleges", "établissement", "etablissement", "establishment"},
 )
 _HOLIDAY_TERMS = {"holiday", "holidays", "vacation", "vacations", "vacance", "vacances", "conge", "conges", "عطلة", "عطل"}
 _STUDENT_TERMS = {"student", "students", "etudiant", "etudiants", "etudinats", "طالب", "طلبة", "طلاب"}
@@ -47,6 +48,23 @@ _YEAR_END_ACTIONS = {
     "نهاية", "تنتهي", "ينتهي",
 }
 _YEAR_TERMS = {"year", "academic", "university", "school", "annee", "universitaire", "scolaire", "سنة", "السنة", "جامعية", "الجامعية"}
+_REGULATION_TERMS = {"regulation", "regulations", "reglement", "reglements", "reglementation", "reglementations", "rule", "rules", "règlement", "réglementation"}
+_UNIVERSITY_TERMS = {"university", "universities", "universitaire", "universitaires", "universite", "universites", "tunisian", "tunisiennes", "tunisienne", "تونسية", "التونسية"}
+_SPECIFIC_TOPIC_TERMS = _STUDENT_TERMS | _NOTICE_TERMS | {
+    "exam", "exams", "examen", "examens", "examination", "registration",
+    "inscription", "inscriptions", "admission", "admissions", "fees", "frais",
+    "scholarship", "bourse", "calendar", "calendrier",
+}
+_UNIVERSITY_UNIT_TERMS = {
+    "institute", "institutes", "institut", "instituts", "faculty", "faculties",
+    "faculte", "facultes", "component", "components", "composante", "composantes",
+    "establishment", "establishments", "etablissement", "etablissements",
+}
+_STRUCTURE_QUERY_FILLER = {
+    "belongs", "belong", "part", "partie", "font", "fait", "faire", "university",
+    "universities", "universite", "universites", "universitaire", "universitaires",
+    "school", "that", "sont", "quel", "quels", "quelle", "quelles", "qui",
+} | _UNIVERSITY_UNIT_TERMS
 _DATE_TERMS = {
     "when", "date", "dates", "calendar", "calendrier", "schedule", "quand", "date", "dates",
     "متى", "تاريخ", "تواريخ", "روزنامة", "exam", "exams", "examen", "examens", "امتحان", "امتحانات",
@@ -78,6 +96,32 @@ def is_academic_year_end_question(question: str) -> bool:
     """Recognize requests for the end of the academic year, not exam dates."""
     terms = set(normalize_query(question).split())
     return bool(terms.intersection(_YEAR_END_ACTIONS) and terms.intersection(_YEAR_TERMS))
+
+
+def needs_university_structure_clarification(question: str) -> bool:
+    """Keep general institution membership questions within local source coverage."""
+    normalized = normalize_query(question)
+    terms = set(normalized.split())
+    asks_about_units = bool(terms.intersection({
+        "institute", "institutes", "institut", "instituts", "faculty", "faculties",
+        "faculte", "facultes", "component", "components", "composante", "composantes",
+        "establishment", "establishments", "etablissement", "etablissements",
+    }))
+    asks_membership = bool(re.search(
+        r"\b(?:belong to|belongs to|part of|make up|compose|comprise|font partie|fait partie|composent|constituent)\b",
+        normalized,
+    ))
+    return asks_about_units and asks_membership
+
+
+def needs_regulation_scope_clarification(question: str) -> bool:
+    """Recognize broad requests for regulations that lack a topic or institution."""
+    terms = set(normalize_query(question).split())
+    asks_what = bool(terms.intersection({"what", "which", "quelles", "quels", "que", "qui"}))
+    asks_about_regulations = bool(terms.intersection(_REGULATION_TERMS))
+    asks_about_universities = bool(terms.intersection(_UNIVERSITY_TERMS))
+    has_specific_topic = bool(terms.intersection(_SPECIFIC_TOPIC_TERMS))
+    return asks_what and asks_about_regulations and asks_about_universities and not has_specific_topic
 
 
 def is_academic_year_end_source(text: str) -> bool:
@@ -190,6 +234,8 @@ def capability_response(question: str) -> dict[str, str] | None:
         r"\bwhat you can help me(?: with)?\b",
         r"\bwith what you can help me\b",
         r"\bwhat (?:can|could) you help with\b",
+        r"\bwhat (?:can|could) you answer(?: me)?\b",
+        r"\bwhat you can answer\b",
     )
     french_patterns = (
         r"\ben quoi peux tu m aider\b",
@@ -197,6 +243,8 @@ def capability_response(question: str) -> dict[str, str] | None:
         r"\bque peux tu faire\b",
         r"\bcomment peux tu m aider\b",
         r"\ben quoi pouvez vous m aider\b",
+        r"\bque pouvez vous repondre\b",
+        r"\ba quoi pouvez vous repondre\b",
     )
     arabic_phrases = (
         "كيف يمكن ان تساعدني",
@@ -215,18 +263,18 @@ def capability_response(question: str) -> dict[str, str] | None:
 
     answer = {
         "eng": (
-            "I can help look up official Tunisian university calendars and exam schedules, "
-            "student notices, registration rules, and regulations—but only in documents indexed locally. "
-            "Tell me the university and academic year for a specific question."
+            "When the local index contains relevant official documents, I can help with Tunisian university "
+            "calendars and exam schedules, student notices, registration rules, and regulations. "
+            "Coverage is limited to those indexed documents; tell me the university and topic."
         ),
         "fra": (
-            "Je peux rechercher les calendriers universitaires et d’examens, les avis aux étudiants, "
-            "les règles d’inscription et les règlements, uniquement dans les documents indexés localement. "
-            "Précisez l’université et l’année universitaire pour une question précise."
+            "Lorsque l’index local contient des documents officiels pertinents, je peux aider sur les calendriers "
+            "universitaires et d’examens, les avis aux étudiants, les inscriptions et les règlements. "
+            "La couverture se limite à ces documents ; précisez l’université et le sujet."
         ),
         "ara": (
-            "يمكنني البحث في الروزنامات الجامعية ومواعيد الامتحانات وإعلانات الطلبة وقواعد التسجيل "
-            "والأنظمة، لكن ضمن الوثائق المفهرسة محلياً فقط. حدّد الجامعة والسنة الجامعية لسؤال محدد."
+            "عندما يتوفر في الفهرس المحلي مستند رسمي ذو صلة، يمكنني المساعدة بشأن الروزنامات الجامعية "
+            "والامتحانات وإعلانات الطلبة والتسجيل والأنظمة. تقتصر التغطية على المستندات المفهرسة؛ حدّد الجامعة والموضوع."
         ),
     }[language]
     return {"intent": "capability", "language": language, "answer": answer}
@@ -246,8 +294,24 @@ def immediate_response(question: str) -> dict[str, str] | None:
     response = capability_response(question)
     if response:
         return response
+    language = detect_language(question)
+    if needs_regulation_scope_clarification(question):
+        answer = {
+            "eng": (
+                "Which topic do you mean—exams, registration, student notices, or another rule—and for which university? "
+                "I can only summarize official documents indexed locally."
+            ),
+            "fra": (
+                "De quel sujet s’agit-il — examens, inscriptions, avis aux étudiants ou une autre règle — et pour quelle université ? "
+                "Je peux uniquement résumer les documents officiels indexés localement."
+            ),
+            "ara": (
+                "ما الموضوع المقصود — الامتحانات أو التسجيل أو إعلانات الطلبة أو قاعدة أخرى — ولأي جامعة؟ "
+                "يمكنني تلخيص الوثائق الرسمية المفهرسة محلياً فقط."
+            ),
+        }[language]
+        return {"intent": "clarification", "language": language, "answer": answer}
     if needs_scope_clarification(question):
-        language = detect_language(question)
         answer = {
             "eng": "Which holiday and academic year do you mean? Doca can only confirm dates from official university documents indexed locally.",
             "fra": "De quelles vacances et de quelle année universitaire parlez-vous ? Doca ne peut confirmer que les dates présentes dans les documents officiels indexés localement.",
@@ -259,6 +323,21 @@ def immediate_response(question: str) -> dict[str, str] | None:
 
 def refusal_response(question: str) -> str:
     language = detect_language(question)
+    if needs_university_structure_clarification(question):
+        return {
+            "eng": (
+                "I couldn't verify the institutes in the local official documents. Doca can only list units explicitly "
+                "named in indexed university documents; it can't infer a university's complete structure."
+            ),
+            "fra": (
+                "Je n’ai pas pu vérifier les instituts dans les documents officiels locaux. Doca ne peut citer que les composantes "
+                "explicitement nommées dans les documents universitaires indexés, pas déduire la structure complète d’une université."
+            ),
+            "ara": (
+                "لم أتمكن من التثبت من المعاهد في الوثائق الرسمية المحلية. لا يمكن لدوكا ذكر إلا المكوّنات المسماة صراحةً "
+                "في الوثائق الجامعية المفهرسة، ولا تستنتج الهيكل الكامل للجامعة."
+            ),
+        }[language]
     if is_academic_year_end_question(question):
         return {
             "eng": (
@@ -328,8 +407,19 @@ def select_relevant_chunks(question: str, chunks: list[dict[str, Any]]) -> list[
         bool(query_terms.intersection(_STUDENT_TERMS))
         and bool(query_terms.intersection(_NOTICE_TERMS))
     )
+    structure_query = (
+        bool(query_terms.intersection(_UNIVERSITY_UNIT_TERMS))
+        and needs_university_structure_clarification(question)
+    )
+    structure_subject_terms = _query_terms(question) - _STRUCTURE_QUERY_FILLER
     relevant = []
     for chunk in chunks:
+        if structure_query and structure_subject_terms:
+            source_terms = _query_terms(
+                f"{chunk.get('institution', '')} {chunk.get('text', '')}"
+            )
+            if not structure_subject_terms.issubset(source_terms):
+                continue
         chunk_terms = _expand_terms(_query_terms(chunk.get("text", "")))
         if student_notice_query:
             if not (

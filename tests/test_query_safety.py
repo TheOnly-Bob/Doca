@@ -4,6 +4,7 @@ from src.query_safety import (
     fast_response,
     is_academic_year_end_source,
     is_academic_year_end_question,
+    detect_language,
     has_uncertain_ocr_for_dates,
     immediate_response,
     normalize_query,
@@ -57,20 +58,26 @@ class QuerySafetyTests(unittest.TestCase):
             "wihth what u can help me",
             "what u can help me with",
             "what can you help me with?",
+            "what u can answer",
         ):
             with self.subTest(phrase=phrase):
                 reply = immediate_response(phrase)
                 self.assertEqual(reply["intent"], "capability")
                 self.assertEqual(reply["language"], "eng")
-                self.assertIn("indexed locally", reply["answer"])
+                self.assertIn("local index", reply["answer"])
+                self.assertIn("indexed documents", reply["answer"])
                 self.assertIn("exam schedules", reply["answer"])
 
         french = immediate_response("En quoi peux-tu m'aider ?")
         self.assertEqual(french["language"], "fra")
-        self.assertIn("documents indexés localement", french["answer"])
+        self.assertIn("documents officiels pertinents", french["answer"])
+        french_answer = immediate_response("Que pouvez-vous répondre ?")
+        self.assertEqual(french_answer["intent"], "capability")
+        self.assertEqual(french_answer["language"], "fra")
+        self.assertIn("documents officiels pertinents", french_answer["answer"])
         arabic = immediate_response("كيف يمكن أن تساعدني؟")
         self.assertEqual(arabic["language"], "ara")
-        self.assertIn("المفهرسة محلياً", arabic["answer"])
+        self.assertIn("المستندات المفهرسة", arabic["answer"])
         self.assertIsNone(immediate_response("Can you tell me the exam date?"))
         self.assertIsNone(immediate_response("What can you help me with about exam dates?"))
 
@@ -89,6 +96,8 @@ class QuerySafetyTests(unittest.TestCase):
 
     def test_french_student_notice_variants_and_small_typo_match_both_concepts(self):
         notice_for_students = {"text": "Avis aux étudiants : calendrier des inscriptions."}
+        announcement_for_students = {"text": "Annonce aux etudiants concernant les inscriptions."}
+        student_note = {"text": "Note d'information aux étudiants."}
         unrelated_notice = {"text": "Avis relatif aux marchés publics."}
         unrelated_student_text = {"text": "Les étudiants suivent les examens du premier semestre."}
         for phrase in (
@@ -96,15 +105,74 @@ class QuerySafetyTests(unittest.TestCase):
             "quels sont les avis aux étudiants",
             "annonces aux étudiants",
             "notes aux etudiants",
+            "what are les avis aux étudiants",
+            "what are les avis aux etudiants",
+            "what are les avis aux etudinats",
         ):
             with self.subTest(phrase=phrase):
                 self.assertEqual(
                     select_relevant_chunks(
                         phrase,
-                        [notice_for_students, unrelated_notice, unrelated_student_text],
+                        [
+                            notice_for_students,
+                            announcement_for_students,
+                            student_note,
+                            unrelated_notice,
+                            unrelated_student_text,
+                        ],
                     ),
-                    [notice_for_students],
+                    [notice_for_students, announcement_for_students, student_note],
                 )
+
+    def test_institution_structure_question_clarifies_indexed_scope(self):
+        for phrase in (
+            "what are the institutes that belongs to jendouba university",
+            "Quels sont les instituts qui font partie de l'université de Jendouba ?",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIsNone(immediate_response(phrase))
+                answer = refusal_response(phrase)
+                self.assertIn(
+                    "indexed university documents" if detect_language(phrase) == "eng" else "documents universitaires indexés",
+                    answer,
+                )
+                self.assertIn(
+                    "complete structure" if detect_language(phrase) == "eng" else "structure complète",
+                    answer,
+                )
+
+        supported_unit = {
+            "text": "Liste des instituts rattachés à l'université de Jendouba.",
+            "institution": "Université de Jendouba",
+        }
+        other_university_unit = {
+            "text": "Liste des instituts rattachés à l'université.",
+            "institution": "Université de Sousse",
+        }
+        unrelated = {"text": "Calendrier des examens du second semestre."}
+        self.assertEqual(
+            select_relevant_chunks(
+                "what are the institutes that belongs to jendouba university",
+                [supported_unit, other_university_unit, unrelated],
+            ),
+            [supported_unit],
+        )
+        self.assertEqual(
+            select_relevant_chunks(
+                "Quels sont les instituts qui font partie de l'université de Jendouba ?",
+                [supported_unit, other_university_unit],
+            ),
+            [supported_unit],
+        )
+
+    def test_broad_tunisian_university_regulation_question_asks_scope(self):
+        reply = immediate_response("qui sont les réglementations universitaires tunisiennes")
+
+        self.assertEqual(reply["intent"], "clarification")
+        self.assertEqual(reply["language"], "fra")
+        self.assertIn("examens", reply["answer"])
+        self.assertIn("quelle université", reply["answer"])
+        self.assertIn("documents officiels indexés localement", reply["answer"])
 
     def test_academic_year_end_requires_explicit_year_end_source_not_exam_dates(self):
         question = "when we finish the year"

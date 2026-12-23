@@ -114,7 +114,7 @@ class ApiStreamTests(unittest.TestCase):
 
     def test_capability_reply_bypasses_readiness_without_metrics_or_citations(self):
         self.api.get_health = lambda: self.fail("Fast reply must bypass readiness checks")
-        request = types.SimpleNamespace(question="wihth what u can help me", stream=True)
+        request = types.SimpleNamespace(question="what u can answer", stream=True)
 
         response = asyncio.run(self.api.query_endpoint(request))
 
